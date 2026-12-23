@@ -168,8 +168,8 @@ enum L {
     static var settingsUpdatesIdle: String { zh ? "尚未发起更新检查。" : "No update check has been started yet." }
     static var settingsUpdatesSourceNote: String {
         zh
-            ? "运行时会扫描 GitHub Releases 列表，只认非 draft、非 prerelease、且带 dmg/zip 安装包的正式 release。"
-            : "Runtime checks scan the GitHub Releases list and only accept non-draft, non-prerelease releases that ship installable dmg/zip assets."
+            ? "优先读取 Lite 稳定版清单，清单不可用时再查询 GitHub Releases。"
+            : "Checks the Lite stable manifest first, then GitHub Releases if needed."
     }
     static var settingsUpdatesReissueLimitNote: String {
         zh

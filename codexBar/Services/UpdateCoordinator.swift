@@ -5,6 +5,7 @@ import Foundation
 private let defaultAutomaticUpdateCheckInterval: TimeInterval = 24 * 60 * 60
 
 enum AppUpdateError: LocalizedError {
+    case rateLimited(Date?)
     case missingReleasesURL
     case invalidCurrentVersion(String)
     case invalidReleaseVersion(String)
@@ -17,6 +18,12 @@ enum AppUpdateError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
+        case let .rateLimited(reset):
+            let time = reset?.formatted(date: .omitted, time: .standard)
+            if L.zh {
+                return "静态更新清单暂不可用，GitHub 备用接口已限流。" + (time.map { "请在本机时间 " + $0 + " 后重试。" } ?? "请稍后重试。")
+            }
+            return "Update feed unavailable. GitHub API rate limit reached. " + (time.map { "Retry after " + $0 + "." } ?? "Try again later.")
         case .missingReleasesURL:
             return L.updateErrorMissingReleasesURL
         case let .invalidCurrentVersion(version):
@@ -171,6 +178,7 @@ struct LiveGitHubReleasesUpdateLoader: AppUpdateReleaseLoading {
         }
 
         var request = URLRequest(url: releasesURL)
+        request.timeoutInterval = 12
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("codexbar", forHTTPHeaderField: "User-Agent")
 
@@ -179,6 +187,12 @@ struct LiveGitHubReleasesUpdateLoader: AppUpdateReleaseLoading {
             throw AppUpdateError.invalidResponse
         }
         guard (200...299).contains(httpResponse.statusCode) else {
+            if httpResponse.statusCode == 429 || (httpResponse.statusCode == 403 &&
+                httpResponse.value(forHTTPHeaderField: "X-RateLimit-Remaining") == "0") {
+                let reset = httpResponse.value(forHTTPHeaderField: "X-RateLimit-Reset")
+                    .flatMap(TimeInterval.init).map { Date(timeIntervalSince1970: $0) }
+                throw AppUpdateError.rateLimited(reset)
+            }
             throw AppUpdateError.unexpectedStatusCode(httpResponse.statusCode)
         }
 
@@ -415,7 +429,7 @@ final class UpdateCoordinator: ObservableObject {
     convenience init() {
         let environment = LiveAppUpdateEnvironment()
         self.init(
-            releaseLoader: LiveGitHubReleasesUpdateLoader(environment: environment),
+            releaseLoader: LiteUpdateLoader(environment: environment),
             environment: environment,
             capabilityEvaluator: DefaultAppUpdateCapabilityEvaluator(
                 signatureInspector: LocalCodesignSignatureInspector(),

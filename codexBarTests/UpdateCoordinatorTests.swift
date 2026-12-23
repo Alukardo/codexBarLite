@@ -485,6 +485,62 @@ final class UpdateCoordinatorTests: CodexBarTestCase {
         XCTAssertNil(coordinator.downloadError)
     }
 
+    private var liteLoader: LiteUpdateLoader {
+        LiteUpdateLoader(environment: MockUpdateEnvironment(currentVersion: "1.0.0", architecture: .arm64),
+                         session: makeMockSession())
+    }
+
+    private func manifest() throws -> Data {
+        let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        return try Data(contentsOf: root.appendingPathComponent("release-feed/stable.json"))
+    }
+
+    func testStaticFeedSkipsAPI() async throws {
+        let body = try manifest()
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.url, LiteUpdateLoader.feedURL)
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, body)
+        }
+        let release = try await liteLoader.loadLatestRelease()
+        XCTAssertEqual(release.artifacts.count, 2)
+    }
+
+    func testBadFeedFallsBackToLiteAPI() async throws {
+        let badHost = String(decoding: try manifest(), as: UTF8.self)
+            .replacingOccurrences(of: "github.com/Alukardo/codexBarLite", with: "example.org/other")
+        for body in [Data("{}".utf8), Data(badHost.utf8)] {
+            let hash = String(repeating: "a", count: 64)
+            let api = Data("""
+            [{"tag_name":"v1.0.2","html_url":"https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.2",
+              "draft":false,"prerelease":false,"assets":[{"name":"test-arm64.dmg",
+              "browser_download_url":"https://github.com/Alukardo/codexBarLite/releases/download/v1.0.2/test-arm64.dmg",
+              "digest":"sha256:\(hash)"}]}]
+            """.utf8)
+            MockURLProtocol.handler = { request in
+                let url = request.url!
+                XCTAssertTrue([LiteUpdateLoader.apiURL, LiteUpdateLoader.feedURL].contains(url))
+                return (HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+                        url == LiteUpdateLoader.feedURL ? body : api)
+            }
+            let release = try await liteLoader.loadLatestRelease()
+            XCTAssertEqual(release.version, "1.0.2")
+        }
+    }
+
+    func testFeedOutageAndAPILimitShowResetTime() async throws {
+        MockURLProtocol.handler = { request in
+            if request.url == LiteUpdateLoader.feedURL { throw URLError(.timedOut) }
+            return (HTTPURLResponse(url: request.url!, statusCode: 403, httpVersion: nil,
+                headerFields: ["X-RateLimit-Remaining":"0", "X-RateLimit-Reset":"1798038514"])!, Data())
+        }
+        do {
+            _ = try await liteLoader.loadLatestRelease()
+            XCTFail("Expected rate limit")
+        } catch AppUpdateError.rateLimited(let reset) {
+            XCTAssertEqual(reset?.timeIntervalSince1970, 1798038514)
+        }
+    }
+
     private func makeFeed(
         version: String,
         artifacts: [AppUpdateArtifact]? = nil

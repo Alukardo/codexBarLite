@@ -1,4 +1,4 @@
-# codexBarLite 1.0.0
+# codexBarLite 1.0.1
 
 A Codex-only macOS menu bar utility based on [Build 86](https://github.com/Alukardo/codexbar-ALK/releases/tag/v2.0.4-86) and [lizhelang/codexbar](https://github.com/lizhelang/codexbar). See [the Chinese guide](README.md).
 
@@ -9,3 +9,5 @@ Quit the full version before installing Lite. The two builds share an app identi
 Open codexbar.xcodeproj in Xcode to build. Local package for Apple Silicon, macOS 13 or later, ad-hoc signed without notarization.
 
 [MIT license](LICENSE) · [Third-party notices](THIRD_PARTY_NOTICES.md)
+
+The updater reads release-feed/stable.json on main first and uses the GitHub Releases API only as a fallback. After publishing verified assets, refresh the manifest with the new version, URLs and SHA-256 digests.
