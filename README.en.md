@@ -1,4 +1,4 @@
-# codexBarLite 1.0.1
+# codexBarLite 1.0.2
 
 A Codex-only macOS menu bar utility based on [Build 86](https://github.com/Alukardo/codexbar-ALK/releases/tag/v2.0.4-86) and [lizhelang/codexbar](https://github.com/lizhelang/codexbar). See [the Chinese guide](README.md).
 

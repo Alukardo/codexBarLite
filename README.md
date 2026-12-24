@@ -1,4 +1,4 @@
-# codexBarLite 1.0.1
+# codexBarLite 1.0.2
 
 Lite 是基于 [完整版本 Build 86](https://github.com/Alukardo/codexbar-ALK/releases/tag/v2.0.4-86) 的独立 macOS 菜单栏项目。上游为 [lizhelang/codexbar](https://github.com/lizhelang/codexbar)。
 
