@@ -381,7 +381,9 @@ private struct SettingsAccountsPage: View {
             }
             .modifier(SettingsContentCard())
 
-            DisclosureGroup(L.zh ? "官方自动调度策略" : "OpenAI pool settings") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L.zh ? "官方自动调度策略" : "OpenAI pool settings")
+                    .font(.system(size: 13, weight: .semibold))
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L.reserveActiveAccountQuotaTitle, isOn: Binding(
                         get: { self.coordinator.draft.reserveActiveAccountQuota },
@@ -413,10 +415,12 @@ private struct SettingsAccountsPage: View {
                         .foregroundStyle(SettingsPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .modifier(SettingsContentCard())
             }
+            .modifier(SettingsContentCard())
 
-            DisclosureGroup(L.zh ? "登录身份与网络" : "Login and network") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L.zh ? "登录身份与网络" : "Login and network")
+                    .font(.system(size: 13, weight: .semibold))
                 SettingsRemoteConnectionAccountSection(
                     accounts: self.coordinator.remoteConnectionSelectableAccounts,
                     remoteOnlyAccounts: self.coordinator.remoteConnectionAccounts,
@@ -426,7 +430,6 @@ private struct SettingsAccountsPage: View {
                     ),
                     onLoginRemoteConnectionAccount: self.startRemoteConnectionLogin
                 )
-                .modifier(SettingsContentCard())
                 if preview?.routesOpenAITargetThroughGateway == true {
                     SettingsAggregateGatewayProxySection(
                         proxyURL: Binding(
@@ -440,7 +443,6 @@ private struct SettingsAccountsPage: View {
                             }
                         )
                     )
-                    .modifier(SettingsContentCard())
                 }
                 SettingsWebSocketSupportSection(
                     mode: Binding(
@@ -454,21 +456,20 @@ private struct SettingsAccountsPage: View {
                         }
                     )
                 )
-                .modifier(SettingsContentCard())
             }
             .modifier(SettingsContentCard())
 
-            DisclosureGroup(L.zh ? "官方账号排序与额度对齐" : "Official account order and quota alignment") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(L.zh ? "官方账号排序与额度对齐" : "Official account order and quota alignment")
+                    .font(.system(size: 13, weight: .semibold))
                 SettingsAccountOrderingModeSection(
                     mode: Binding(
                         get: { self.coordinator.draft.accountOrderingMode },
                         set: { self.coordinator.update(\.accountOrderingMode, to: $0, field: .accountOrderingMode) }
                     )
                 )
-                .modifier(SettingsContentCard())
                 if self.coordinator.showsManualAccountOrderSection {
                     SettingsAccountOrderSection(coordinator: self.coordinator)
-                        .modifier(SettingsContentCard())
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L.quotaWindowStartSettingTitle, isOn: Binding(
@@ -481,7 +482,6 @@ private struct SettingsAccountsPage: View {
                         .foregroundStyle(SettingsPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .modifier(SettingsContentCard())
             }
             .modifier(SettingsContentCard())
         }
