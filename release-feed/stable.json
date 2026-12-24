@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.0",
-    "publishedAt": "2026-12-23T14:42:22Z",
-    "summary": "首版，支持官方账号调度、第三方模型接入和额度监控",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.0",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.0",
+    "version": "1.0.1",
+    "publishedAt": "2026-12-24T01:00:25Z",
+    "summary": "修复 GitHub API 限流导致的更新检查失败，优先读取稳定版清单",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.1",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.1",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.0/codexBarLite-1.0.0-macOS-arm64.dmg",
-        "sha256": "fcbf217cf36825a313f40946c98a0a750cc47994908d517f84f7d7ac7c8ab8ea"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.1/codexBarLite-1.0.1-macOS-arm64.dmg",
+        "sha256": "308debee26d4c374dada8c4f99e46c168794c119c6a30574311f8744651f5a8c"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.0/codexBarLite-1.0.0-macOS-arm64.zip",
-        "sha256": "1fdf41abeb43ced291aadaf2c7c29628e3f2c8c9f7d7765d2d6557c426bd48a6"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.1/codexBarLite-1.0.1-macOS-arm64.zip",
+        "sha256": "c73a9b1e9d8204091d5b80b0d4a0d9a8ce22e78af35be30fdbefe751bc81851f"
       }
     ]
   }
