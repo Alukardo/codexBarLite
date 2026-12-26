@@ -392,33 +392,52 @@ struct MenuBarView: View {
         }
     }
 
+    private var routeNotice: some View {
+        Group {
+            if let switchFeedback {
+                self.openAIStatusBanner(switchFeedback, onDismiss: { self.switchFeedback = nil })
+                    .padding(.horizontal, 14)
+                    .accessibilityIdentifier("codexbar.route.feedback")
+            } else if remindAfterSwitch && store.pendingDesktopRoute != nil {
+                let loginOnly = store.pendingTargetChange == nil
+                self.openAIStatusBanner(.init(
+                    title: L.zh ? "请重启 Codex 刷新状态" : "Restart Codex to refresh",
+                    message: loginOnly
+                        ? (L.zh ? "登录设置已更改。请保存工作并重启 Codex 或集成版 ChatGPT，独立 CLI 需单独重启。"
+                                : "Login settings changed. Save your work and restart Codex or ChatGPT. Restart separate CLI sessions too.")
+                        : L.zh ? "旧会话可能继续消耗原供应商额度。请保存任务，完全退出并重开 Codex。集成版请重启 ChatGPT，独立 CLI 需单独重启。"
+                        : "Old sessions may still charge the previous provider. Save your work, quit and reopen Codex or its ChatGPT host. Restart separate CLI sessions too.",
+                    actionTitle: nil, tone: .warning
+                ))
+                .padding(.horizontal, 14)
+                .accessibilityIdentifier("codexbar.route.restart")
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .layoutPriority(1)
+    }
+
     private var menuContentStack: some View {
         VStack(alignment: .leading, spacing: 0) {
             self.menuHeader
 
+            // 提醒按文字实际高度占位，仅列表滚动。切换目标后重新从首行展示。
             VStack(spacing: 0) {
-                if let switchFeedback {
-                    self.openAIStatusBanner(switchFeedback, onDismiss: { self.switchFeedback = nil })
-                        .padding(.horizontal, 14)
-                        .padding(.bottom, 8)
-                        .accessibilityIdentifier("codexbar.route.feedback")
-                } else if remindAfterSwitch && store.pendingDesktopRoute != nil {
-                    let loginOnly = store.pendingTargetChange == nil
-                    self.openAIStatusBanner(.init(
-                        title: L.zh ? "请重启 Codex 刷新状态" : "Restart Codex to refresh",
-                        message: loginOnly
-                            ? (L.zh ? "登录设置已更改。请保存工作并重启 Codex 或集成版 ChatGPT，独立 CLI 需单独重启。"
-                                    : "Login settings changed. Save your work and restart Codex or ChatGPT. Restart separate CLI sessions too.")
-                            : L.zh ? "旧会话可能继续消耗原供应商额度。请保存任务，完全退出并重开 Codex。集成版请重启 ChatGPT，独立 CLI 需单独重启。"
-                            : "Old sessions may still charge the previous provider. Save your work, quit and reopen Codex or its ChatGPT host. Restart separate CLI sessions too.",
-                        actionTitle: nil, tone: .warning
-                    ))
-                    .padding(.horizontal, 14)
-                    .padding(.bottom, 8)
-                    .accessibilityIdentifier("codexbar.route.restart")
-                }
-                ScrollView(.vertical, showsIndicators: true) {
-                    scrollableMenuBody.frame(maxWidth: .infinity, alignment: .topLeading)
+                routeNotice
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        scrollableMenuBody
+                            .frame(maxWidth: .infinity, alignment: .topLeading)
+                            .id("routeTop")
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    .onChange(of: store.pendingDesktopRoute) { pending in
+                        if pending != nil { proxy.scrollTo("routeTop", anchor: .top) }
+                    }
+                    .onChange(of: remindAfterSwitch) { enabled in
+                        if enabled && store.pendingDesktopRoute != nil { proxy.scrollTo("routeTop", anchor: .top) }
+                    }
                 }
             }
             .frame(height: MenuBarPopoverSizing.scrollBodyHeightLimit(
@@ -629,6 +648,13 @@ struct MenuBarView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 self.codexRouteControls
+                if store.resolvedRoute?.routesOpenAITargetThroughGateway == true,
+                   let recent = gatewayTraffic.lastRequest, recent.time >= store.routeChangedAt,
+                   recent.model != store.activeModel {
+                    Text((L.zh ? "网关最近请求 · " : "Latest gateway request · ") + recent.model)
+                        .font(MenuSurface.font(size: 10)).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -657,7 +683,7 @@ struct MenuBarView: View {
                 Task { await self.updateSelectedRouteModel(modelID) }
             }
             .frame(maxWidth: .infinity)
-            .help(currentModel)
+            .help(L.zh ? "新会话默认模型 · \(currentModel)。已有会话沿用自己的选择。" : "Default for new chats · \(currentModel). Existing chats keep their selection.")
 
             let effectiveReasoningEffort = CodexBarGlobalSettings.compatibleReasoningEffort(
                 self.store.config.global.reasoningEffort,

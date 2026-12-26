@@ -221,7 +221,7 @@ struct CodexBarGlobalSettings: Codable {
         return value.unicodeScalars.allSatisfy(allowed.contains)
     }
 
-    static func normalizedModelID(_ value: String) -> String? {
+    nonisolated static func normalizedModelID(_ value: String) -> String? {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? nil : trimmed
     }
@@ -522,6 +522,7 @@ struct CodexBarOpenAISettings: Codable, Equatable {
     var accountOrder: [String]
     var accountUsageMode: CodexBarOpenAIAccountUsageMode
     var switchModeSelection: CodexBarActiveSelection?
+    var poolModelID: String?
     var accountOrderingMode: CodexBarOpenAIAccountOrderingMode
     var manualActivationBehavior: CodexBarOpenAIManualActivationBehavior
     var remoteConnectionAccountID: String?
@@ -542,6 +543,7 @@ struct CodexBarOpenAISettings: Codable, Equatable {
         case accountOrder
         case accountUsageMode
         case switchModeSelection
+        case poolModelID
         case accountOrderingMode
         case manualActivationBehavior
         case remoteConnectionAccountID
@@ -605,6 +607,8 @@ struct CodexBarOpenAISettings: Codable, Equatable {
             forKey: .accountUsageMode,
             default: .switchAccount
         )
+        self.poolModelID = try container.decodeIfPresent(String.self, forKey: .poolModelID)
+            .flatMap(CodexBarGlobalSettings.normalizedModelID)
         self.switchModeSelection = try container.decodeIfPresent(
             CodexBarActiveSelection.self,
             forKey: .switchModeSelection
@@ -1732,6 +1736,7 @@ extension CodexBarConfig {
 
     mutating func setOpenAIAccountUsageMode(_ mode: CodexBarOpenAIAccountUsageMode) {
         self.openAI.accountUsageMode = mode
+        if mode == .switchAccount { self.openAI.poolModelID = nil }
     }
 
     mutating func captureSwitchModeSelection() {

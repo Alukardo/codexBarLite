@@ -451,6 +451,18 @@ final class CodexQuotaResumeObservationStoreTests: XCTestCase {
         await third.check(now: f.now.addingTimeInterval(20))
         await third.check(now: f.now.addingTimeInterval(200))
         XCTAssertEqual(bridge.sent, [f.threadID])
+
+        ready = false
+        try f.writeTurn(id: "turn-2", ordinal: 2, status: "failed", errorCode: "usage_limit_exceeded")
+        third.record(f.threadID, at: f.now.addingTimeInterval(30))
+        await third.check(now: f.now.addingTimeInterval(31))
+        XCTAssertEqual(third.waiting, 1)
+        try f.writeTurn(id: "turn-3", ordinal: 3, status: "failed", errorCode: "usage_limit_exceeded")
+        third.record(f.threadID, at: f.now.addingTimeInterval(32))
+        ready = true
+        await third.check(now: f.now.addingTimeInterval(33))
+        XCTAssertEqual(bridge.sent, [f.threadID, f.threadID])
+        XCTAssertEqual(third.waiting, 0)
     }
 
     @MainActor

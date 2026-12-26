@@ -149,7 +149,13 @@ enum CodexRouteResolver {
         case .openAICompatible:
             return provider.compatibleEffectiveModelID ?? config.global.defaultModel
         case .openAIOAuth:
-            return account.selectedModelID ?? provider.defaultModel ?? config.global.defaultModel
+            let selected = account.selectedModelID ?? provider.defaultModel ?? config.global.defaultModel
+            if config.openAI.accountUsageMode == .aggregateGateway,
+               config.openAI.hybridTargetSelection == nil, !ReserveModelPolicy.isReserve(selected),
+               let pooled = config.openAI.poolModelID, !ReserveModelPolicy.isReserve(pooled) {
+                return pooled
+            }
+            return selected
         }
     }
 }

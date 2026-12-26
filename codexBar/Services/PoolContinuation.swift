@@ -14,6 +14,7 @@ final class PoolContinuation: ObservableObject {
         var directory: String?
         var attempted = false
         var priorTurn: String?
+        var latestSignal: Date?
     }
     private struct State: Codable {
         var enabled = false
@@ -117,7 +118,14 @@ final class PoolContinuation: ObservableObject {
 
     func record(_ key: String, at time: Date) {
         guard enabled, inPool(), UUID(uuidString: key) != nil else { return }
-        if let old = state.threads[key], time <= old.time.addingTimeInterval(2) || !old.attempted { return }
+        if var old = state.threads[key] {
+            guard time > (old.latestSignal ?? old.time) else { return }
+            if !old.attempted {
+                old.latestSignal = time
+                update(key, old)
+                return
+            }
+        }
         var next = state
         next.threads = next.threads.filter { time.timeIntervalSince($0.value.time) < 7 * 86400 }
         var incident = Incident(id: UUID(), time: time)
@@ -186,11 +194,19 @@ final class PoolContinuation: ObservableObject {
             let observed = await Task.detached(priority: .utility) { try? read(key) }.value
             guard state.threads[key] == original, enabled, !Task.isCancelled else { continue }
             var incident = original
-            let age = now.timeIntervalSince(original.time)
+            // 新信号必须对应不同的失败轮次。重复通知不能重置同轮的目录及权限快照。
+            if let newer = original.latestSignal, let value = observed, value.isCurrent,
+               let turn = value.turnID, turn != original.turn, turn != original.priorTurn,
+               value.phase == .quotaBlocked, let at = value.quotaFailureAt,
+               abs(at.timeIntervalSince(newer)) < 120 {
+                incident = Incident(id: UUID(), time: newer, priorTurn: original.turn ?? original.priorTurn)
+            }
+            let age = now.timeIntervalSince(incident.time)
             guard inPool(), age >= 0, age < 7 * 86400, let value = observed,
                   eligible(value, key: key, incident: incident), let directory = Self.directory(value.cwd) else {
                 // 允许网关报错和 Codex 写入终态之间有短暂延迟。
-                if original.revision == nil && age < 120 && inPool() &&
+                if (original.revision == nil || original.latestSignal != nil) &&
+                    now.timeIntervalSince(original.latestSignal ?? original.time) < 120 && inPool() &&
                     (observed == nil || observed?.isCurrent == false || observed?.phase == .inProgress) { continue }
                 var cancelled = original
                 cancelled.turn = original.turn ?? original.priorTurn

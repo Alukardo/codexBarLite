@@ -656,7 +656,10 @@ final class WhamServiceTests: CodexBarTestCase {
         let b = try makeOAuthAccount(accountID: "pool_b", email: "beta@example.invalid")
         store.addOrUpdate(a)
         store.addOrUpdate(b)
+        try store.activate(b)
+        try store.updateRouteModel("gpt-6.2-sol")
         try store.activate(a)
+        try store.updateRouteModel("gpt-6.3-astra")
         try store.setOfficialPoolEnabled(true)
         func settings(pin: String?) throws {
             try store.saveOpenAIAccountSettings(.init(
@@ -683,6 +686,8 @@ final class WhamServiceTests: CodexBarTestCase {
         XCTAssertTrue(store.isOfficialPoolSelected)
         XCTAssertFalse(store.routeFileMismatch)
         store.load()
+        XCTAssertEqual(store.activeModel, "gpt-6.3-astra")
+        XCTAssertEqual(store.config.oauthProvider()?.activeAccount?.selectedModelID, "gpt-6.2-sol")
         XCTAssertEqual(store.config.openAI.reservedPoolAccountIDs, [a.accountId])
         try await refresh(b, 100)
         XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)

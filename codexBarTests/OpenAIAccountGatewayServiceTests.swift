@@ -31,6 +31,14 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
                 let failure = "{\"error\":{\"code\":\"usage_limit_exceeded\",\"retry_after\":\(wait)}}"
                 return .respond(statusCode: 429, contentType: "application/json", body: Data(failure.utf8))
             }
+            if body.contains("history-seed-turn") {
+                let event = #"{"type":"response.completed","response":{"id":"resp-A","status":"completed","output":[{"role":"assistant","content":"reply-40"}]}}"#
+                return .respond(statusCode: 200, contentType: "text/event-stream", body: Data("data: \(event)\n\n".utf8))
+            }
+            if who != "A", body.contains("previous_response_id") {
+                return .respond(statusCode: 400, contentType: "application/json",
+                                body: Data(#"{"error":{"code":"previous_response_not_found"}}"#.utf8))
+            }
             if body.contains("late-error") {
                 return .respond(statusCode: 200, contentType: "text/event-stream", body: Data("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_exceeded\"}}}\n\n".utf8))
             }
@@ -63,6 +71,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let state: [String:Any] = [key+owners["A"]!:"project-A",roots+owners["A"]!:["/repo/A"],
                                     hints+owners["A"]!:["shared":"/repo/A"],
                                     "electron-owner-value:thread-writable-roots:"+owners["A"]!:["shared":["/repo/A"]],
+                                    hints+owners["B"]!:["shared":"/repo/B"],
                                     key+owners["B"]!:"project-B",roots+owners["B"]!:["/repo/B"]]
         try CodexPaths.writeSecureFile(JSONSerialization.data(withJSONObject:state),to:CodexPaths.desktopGlobalStateJSONURL)
         let file = CodexPaths.codexRoot.appendingPathComponent("sessions/shared.jsonl")
@@ -76,7 +85,8 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         XCTAssertEqual((upgradeResponse as? HTTPURLResponse)?.statusCode, 426)
         var history = [["role":"user","content":"origin"],["type":"function_call","call_id":"tool1","name":"build","arguments":"{}"],["type":"function_call_output","call_id":"tool1","output":"artifact"]]
         func post(_ marker:String) async throws -> Int {
-            let payload: [String:Any] = ["model":"gpt-5.5","instructions":marker,"input":history]
+            var payload: [String:Any] = ["model":"gpt-5.5","instructions":marker,"input":history]
+            if marker.hasPrefix("retry-") { payload["previous_response_id"] = "resp-A" }
             let data = try JSONSerialization.data(withJSONObject:payload)
             let before = upstreamServer.requests.count
             let result = try await postToRunningGateway(port:port,stickyKey:"shared",body:String(decoding:data,as:UTF8.self))
@@ -85,6 +95,8 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
                 XCTAssertEqual(req.headers["session_id"],"shared")
                 let sent = try Self.jsonObject(req.body)
                 XCTAssertTrue((sent["input"] as? [[String:String]]) == history)
+                if marker == "retry-with-client-history" { XCTAssertNil(sent["previous_response_id"]) }
+                if marker == "retry-incomplete" { XCTAssertEqual(sent["previous_response_id"] as? String, "resp-A") }
             }
             if marker != "normal" {
                 try await Task.sleep(nanoseconds:100_000_000)
@@ -98,11 +110,19 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         }
         for i in 1...120 {
             history.append(["role":"user","content":"turn-\(i)"])
-            let status = try await post(i == 41 ? "late-error" : i == 81 ? "stop-B" : "normal")
+            let status = try await post(i == 40 ? "history-seed-turn" : i == 41 ? "late-error" : i == 81 ? "stop-B" : "normal")
             XCTAssertEqual(status,200)
             if i == 41 {
+                XCTAssertEqual(service.trafficSnapshot().lastRequest?.model, "gpt-5.5")
                 XCTAssertTrue(service.trafficSnapshot().exhausted.contains("A"))
                 XCTAssertFalse(service.stickyBindingsSnapshot().contains { $0.accountID == "A" })
+                let origin = history.removeFirst()
+                let incomplete = try await post("retry-incomplete")
+                XCTAssertEqual(incomplete, 400)
+                history.insert(origin, at: 0)
+                let recovered = try await post("retry-with-client-history")
+                XCTAssertEqual(recovered, 200)
+                XCTAssertEqual(upstreamServer.requests.last?.headers["chatgpt-account-id"], "B")
             }
             history.append(["role":"assistant","content":"reply-\(i)"])
         }

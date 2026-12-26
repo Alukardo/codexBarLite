@@ -500,6 +500,12 @@ final class TokenStore: ObservableObject {
         }
         let previousConfig = self.config
         _ = try self.config.activateOAuthAccount(accountID: account.accountId)
+        // 自动轮换延续原模型，不覆盖目标账号的手动偏好。
+        if automatic, previousConfig.openAI.accountUsageMode == .aggregateGateway,
+           let previous = try? CodexRouteResolver.resolve(config: previousConfig),
+           previous.routesOpenAITargetThroughGateway {
+            self.config.openAI.poolModelID = previous.effectiveModel
+        }
         if automatic, previousConfig.openAI.reserveActiveAccountQuota,
            let outgoing = activeAccount(),
            outgoing.hasReachedActivePrimaryReserveForAggregateRouting(reservePercent: previousConfig.openAI.reserveActiveAccountQuotaPercent) {
@@ -1219,7 +1225,7 @@ final class TokenStore: ObservableObject {
         } else {
             let listedModels = self.codexServiceTierCatalog?.selectableModelIDs ?? []
             candidates.append(contentsOf: listedModels.isEmpty
-                ? ["gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
+                ? ["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5"]
                 : listedModels)
         }
         let canSelectReserve = route?.targetProvider.kind == .openAIOAuth &&
@@ -1275,6 +1281,9 @@ final class TokenStore: ObservableObject {
                 let previousConfig = self.config
                 do {
                     try self.config.setOAuthSelectedModel(accountID: route.targetAccount.id, value: trimmedModelID)
+                    if route.mode == .aggregateGateway, self.config.openAI.hybridTargetSelection == nil {
+                        self.config.openAI.poolModelID = ReserveModelPolicy.isReserve(trimmedModelID) ? nil : trimmedModelID
+                    }
                     if !ReserveModelPolicy.isReserve(trimmedModelID) {
                         SettingsSaveRequestApplier.apply(
                             GlobalSettingsUpdate(

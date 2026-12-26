@@ -441,6 +441,15 @@ struct CodexDesktopStateContinuityService {
         state[saved] = unionStringArray(existing: state[saved] as? [String] ?? [], appending: previous + roots)
         state[rootKey + target] = roots
         state[projectKey + target] = project
+        // 只纠正当前活动根下同一线程的导航提示。写授权和其他项目保持原样。
+        let hintKey = ownerValuePrefix + "thread-workspace-root-hints:"
+        guard let hints = state[hintKey + source] as? [String: Any],
+              var existing = state[hintKey + target] as? [String: Any] else { return }
+        for (thread, value) in hints {
+            guard let path = value as? String, roots.contains(path), existing[thread] is String else { continue }
+            existing[thread] = path
+        }
+        state[hintKey + target] = existing
     }
 
     private func inheritOwnerState(
