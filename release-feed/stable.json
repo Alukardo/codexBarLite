@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.3",
-    "publishedAt": "2026-12-26T14:53:04Z",
-    "summary": "修复 OAuth 身份固定与取消，自动调度在额度耗尽或达到预留线时切换基础登录，保留可用会话绑定",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.3",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.3",
+    "version": "1.0.4",
+    "publishedAt": "2026-12-26T16:58:05Z",
+    "summary": "自动换号保持模型与项目，支持额度恢复后继续原线程，修复流式错误识别、WebSocket 握手超时和菜单告警布局",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.4",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.4",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.3/codexBarLite-1.0.3-macOS-arm64.dmg",
-        "sha256": "a5b83b10e9fa46e74bf71511958790791d274649300ce3c12e0e548ec5228b2c"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.4/codexBarLite-1.0.4-macOS-arm64.dmg",
+        "sha256": "d2b10bb5a03d9e1d8b4c42260011fd52301e52f8395b73ed3f3d47b29609b3f8"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.3/codexBarLite-1.0.3-macOS-arm64.zip",
-        "sha256": "0b287c1575f5034dbc60ce16666c60b875740330a31fbff74cfb9bdbe9b17766"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.4/codexBarLite-1.0.4-macOS-arm64.zip",
+        "sha256": "39efe1ef1f8ce5a49484b6a9fef8b01acd8444db708280415042807253d4eba5"
       }
     ]
   }
