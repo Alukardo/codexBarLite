@@ -1471,10 +1471,7 @@ extension CodexBarConfig {
             ?? provider.accounts.first(where: { $0.id == storedAccountID })
             ?? CodexBarProviderAccount.fromTokenAccount(account, existingID: storedAccountID)
 
-        if openAI.reservedPoolAccountIDs.contains(storedAccountID),
-           !account.hasReachedPrimaryReserve(reservePercent: openAI.reserveActiveAccountQuotaPercent) {
-            openAI.reservedPoolAccountIDs.remove(storedAccountID)
-        }
+        releaseRecoveredReserve(for: account, storedAccountID: storedAccountID)
         let credentialsChanged = self.oauthCredentialsChanged(
             existing: existingStoredAccount,
             updated: storedAccount
@@ -1482,6 +1479,15 @@ extension CodexBarConfig {
         let effectiveAuthAccountID = try? CodexRouteResolver.resolve(config: self).authAccount.id
         let syncCodex = activate || (effectiveAuthAccountID == storedAccount.id && credentialsChanged)
         return (storedAccount, syncCodex)
+    }
+
+    // 避免 Swift 优化器在 upsertOAuthAccount 的 CopyPropagation 阶段崩溃。
+    @inline(never)
+    private mutating func releaseRecoveredReserve(for account: TokenAccount, storedAccountID: String) {
+        if openAI.reservedPoolAccountIDs.contains(storedAccountID),
+           !account.hasReachedPrimaryReserve(reservePercent: openAI.reserveActiveAccountQuotaPercent) {
+            openAI.reservedPoolAccountIDs.remove(storedAccountID)
+        }
     }
 
     mutating func preserveNewerOAuthQuotaSnapshots(from previous: CodexBarConfig) -> Bool {
