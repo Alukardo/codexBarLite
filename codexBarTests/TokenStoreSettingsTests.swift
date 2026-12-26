@@ -783,6 +783,56 @@ final class TokenStoreSettingsTests: CodexBarTestCase {
         XCTAssertEqual(reloaded.openAI.manualActivationBehavior, .updateConfigOnly)
     }
 
+    func testUnpinRoundTripWithRunningClient() throws {
+        var running: Set<pid_t> = [101]
+        let store = TokenStore(openAIAccountGatewayService: OpenAIAccountGatewayControllerStub(),
+                               codexRunningProcessIDs: { running })
+        let a = try makeOAuthAccount(accountID: "acct_alpha", email: "alpha@example.com")
+        let b = try makeOAuthAccount(accountID: "acct_beta", email: "beta@example.com")
+        store.addOrUpdate(a)
+        store.addOrUpdate(b)
+        try store.activate(a)
+        let settings = SettingsWindowCoordinator(config: store.config, accounts: store.accounts, historicalModels: [])
+        func select(_ id: String?) throws {
+            settings.update(\.remoteConnectionAccountID, to: id, field: .remoteConnectionAccountID)
+            _ = try settings.save(using: store)
+            XCTAssertEqual(try CodexBarConfigStore().loadOrMigrate().openAI.remoteConnectionAccountID, id)
+            XCTAssertEqual(store.resolvedRoute?.authAccount.id, id ?? a.accountId)
+            XCTAssertEqual(store.resolvedRoute?.targetAccount.id, a.accountId)
+            XCTAssertFalse(store.routeFileMismatch)
+        }
+        try select(b.accountId)
+        XCTAssertNotNil(store.pendingDesktopRoute)
+        XCTAssertNil(store.pendingTargetChange)
+        let extra = try makeOAuthAccount(accountID: "remote_only", email: "remote@example.com")
+        _ = try store.importRemoteConnectionAccount(extra)
+        XCTAssertEqual(store.remoteConnectionAccount?.accountId, b.accountId)
+        XCTAssertTrue(store.remoteConnectionAccounts.contains { $0.accountId == extra.accountId })
+        try select(nil)
+        XCTAssertNil(store.pendingDesktopRoute)
+        try select(b.accountId)
+        running = [102]
+        store.refreshDesktopRoute()
+        XCTAssertNil(store.pendingDesktopRoute)
+        try select(nil)
+        XCTAssertNotNil(store.pendingDesktopRoute)
+        store.load()
+        XCTAssertNil(store.config.openAI.remoteConnectionAccountID)
+        XCTAssertNil(store.remoteConnectionAccount)
+        try select(b.accountId)
+        XCTAssertNil(store.pendingDesktopRoute)
+        running = [103]
+        try select(a.accountId)
+        XCTAssertNotNil(store.pendingDesktopRoute)
+        running = [104]
+        store.refreshDesktopRoute()
+        try select(nil)
+        XCTAssertNotNil(store.pendingDesktopRoute)
+        XCTAssertFalse(try XCTUnwrap(store.resolvedRoute).routesOpenAITargetThroughGateway)
+        try select(a.accountId)
+        XCTAssertNil(store.pendingDesktopRoute)
+    }
+
     func testSaveOpenAIAccountSettingsPersistsRemoteConnectionAccountID() throws {
         let store = TokenStore(openAIAccountGatewayService: OpenAIAccountGatewayControllerStub(), codexRunningProcessIDs: { [] })
         store.load()
@@ -818,7 +868,7 @@ final class TokenStoreSettingsTests: CodexBarTestCase {
             remoteAccountID: "remote_openai_account"
         )
 
-        let stored = try store.importRemoteConnectionAccount(remoteOnly)
+        let stored = try store.importRemoteConnectionAccount(remoteOnly, activate: true)
 
         XCTAssertEqual(stored.accountId, "remote_only_local")
         XCTAssertEqual(store.config.openAI.remoteConnectionAccountID, "remote_only_local")

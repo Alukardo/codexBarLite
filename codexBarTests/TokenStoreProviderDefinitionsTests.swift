@@ -511,6 +511,45 @@ final class TokenStoreProviderDefinitionsTests: CodexBarTestCase {
         XCTAssertEqual(result, RouteObservation(direct: 1, bridge: 1, official: 1, other: 1, failed: 1, available: true))
     }
 
+    func testUnpinnedRelayPreservesLoginWithoutEnforcingIt() throws {
+        let oauth = try oauthProvider()
+        let relay = compatibleProvider(accounts: [apiAccount("a")])
+        let store = try makeStore(active: relay, providers: [oauth, relay], remoteConnectionAccountID: oauth.activeAccountId)
+        let before = try Data(contentsOf: CodexPaths.authURL)
+        let settings = SettingsWindowCoordinator(config: store.config, accounts: store.accounts, historicalModels: [])
+        settings.update(\.remoteConnectionAccountID, to: nil, field: .remoteConnectionAccountID)
+        _ = try settings.save(using: store)
+        store.load()
+        XCTAssertNil(store.config.openAI.remoteConnectionAccountID)
+        XCTAssertEqual(store.resolvedRoute?.targetProvider.id, relay.id)
+        XCTAssertEqual(try Data(contentsOf: CodexPaths.authURL), before)
+        try CodexPaths.writeSecureFile(Data("{}".utf8), to: CodexPaths.authURL)
+        store.verifySavedRoute()
+        XCTAssertFalse(store.routeFileMismatch)
+        settings.update(\.remoteConnectionAccountID, to: oauth.activeAccountId, field: .remoteConnectionAccountID)
+        _ = try settings.save(using: store)
+        try CodexPaths.writeSecureFile(Data("{}".utf8), to: CodexPaths.authURL)
+        store.verifySavedRoute()
+        XCTAssertTrue(store.routeFileMismatch)
+    }
+
+    func testIgnoredLoginWriteRollsBackPin() throws {
+        let oauth = try oauthProvider()
+        let relay = compatibleProvider(accounts: [apiAccount("a")])
+        let sync = CodexSyncService(writeSecureFile: { data, url in
+            if url != CodexPaths.authURL { try CodexPaths.writeSecureFile(data, to: url) }
+        })
+        let store = try makeStore(active: relay, providers: [oauth, relay], syncService: sync)
+        let settings = SettingsWindowCoordinator(config: store.config, accounts: store.accounts, historicalModels: [])
+        settings.update(\.remoteConnectionAccountID, to: oauth.activeAccountId, field: .remoteConnectionAccountID)
+        XCTAssertThrowsError(try settings.save(using: store)) { error in
+            XCTAssertEqual(error as? CodexSyncError, .loginMismatch)
+        }
+        XCTAssertTrue(settings.hasChanges)
+        XCTAssertNil(store.config.openAI.remoteConnectionAccountID)
+        XCTAssertNil(try CodexBarConfigStore().load().openAI.remoteConnectionAccountID)
+    }
+
     func testManualPoolRoundTripsAndRollback() throws {
         let oauth = try oauthProvider()
         let relay = compatibleProvider(accounts: [apiAccount("a"),apiAccount("b")])

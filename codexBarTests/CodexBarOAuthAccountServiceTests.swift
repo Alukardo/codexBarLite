@@ -284,13 +284,13 @@ final class CodexBarOAuthAccountServiceTests: CodexBarTestCase {
         let result = try service.importRemoteConnectionAccount(remote)
 
         XCTAssertFalse(result.active)
-        XCTAssertTrue(result.synchronized)
+        XCTAssertFalse(result.synchronized)
         XCTAssertEqual(result.account.accountId, "remote_only_local")
-        XCTAssertEqual(syncService.callCount, 1)
+        XCTAssertEqual(syncService.callCount, 0)
 
         let reloaded = try configStore.loadOrMigrate()
-        XCTAssertEqual(reloaded.openAI.remoteConnectionAccountID, "remote_only_local")
-        XCTAssertEqual(reloaded.remoteConnectionAccount()?.openAIAccountId, "remote_openai_account")
+        XCTAssertNil(reloaded.openAI.remoteConnectionAccountID)
+        XCTAssertEqual(reloaded.openAI.remoteConnectionAccounts.first?.openAIAccountId, "remote_openai_account")
         XCTAssertEqual(reloaded.remoteConnectionTokenAccounts().map(\.accountId), ["remote_only_local"])
         XCTAssertTrue(reloaded.oauthTokenAccounts().isEmpty)
         XCTAssertEqual(reloaded.active.providerId, compatibleProvider.id)
@@ -349,7 +349,7 @@ final class CodexBarOAuthAccountServiceTests: CodexBarTestCase {
         _ = try service.importRemoteConnectionAccount(second)
 
         let reloaded = try configStore.loadOrMigrate()
-        XCTAssertEqual(reloaded.openAI.remoteConnectionAccountID, "user-second__acct_team_shared")
+        XCTAssertNil(reloaded.openAI.remoteConnectionAccountID)
         XCTAssertEqual(Set(reloaded.remoteConnectionTokenAccounts().map(\.accountId)), [
             "user-first__acct_team_shared",
             "user-second__acct_team_shared",

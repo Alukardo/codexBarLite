@@ -208,12 +208,12 @@ final class OpenAIOAuthRefreshServiceTests: CodexBarTestCase {
         let store = self.makeRefreshStore()
         let original = try self.makeOAuthAccount(accountID: "remote-race", email: "remote@example.com")
         let selected = try self.makeOAuthAccount(accountID: "remote-selected", email: "selected@example.com")
-        _ = try store.importRemoteConnectionAccount(original)
+        _ = try store.importRemoteConnectionAccount(original, activate: true)
         let newer = self.rotated(original, suffix: "new-remote")
         let oldResponse = self.rotated(original, suffix: "old-remote")
         let service = OpenAIOAuthRefreshService(store: store, refreshAction: { _ in
-            _ = try store.importRemoteConnectionAccount(newer)
-            _ = try store.importRemoteConnectionAccount(selected)
+            _ = try store.importRemoteConnectionAccount(newer, activate: true)
+            _ = try store.importRemoteConnectionAccount(selected, activate: true)
             return oldResponse
         })
 
@@ -231,10 +231,10 @@ final class OpenAIOAuthRefreshServiceTests: CodexBarTestCase {
         let store = self.makeRefreshStore()
         let outgoing = try self.makeOAuthAccount(accountID: "remote-outgoing", email: "outgoing@example.com")
         let selected = try self.makeOAuthAccount(accountID: "remote-current", email: "current@example.com")
-        _ = try store.importRemoteConnectionAccount(outgoing)
+        _ = try store.importRemoteConnectionAccount(outgoing, activate: true)
         let refreshed = self.rotated(outgoing, suffix: "fresh-remote")
         let service = OpenAIOAuthRefreshService(store: store, refreshAction: { _ in
-            _ = try store.importRemoteConnectionAccount(selected)
+            _ = try store.importRemoteConnectionAccount(selected, activate: true)
             return refreshed
         })
 
@@ -357,7 +357,7 @@ final class OpenAIOAuthRefreshServiceTests: CodexBarTestCase {
             accessTokenExpiresAt: now.addingTimeInterval(10 * 60),
             tokenLastRefreshAt: now.addingTimeInterval(-60)
         )
-        _ = try store.importRemoteConnectionAccount(remoteAccount)
+        _ = try store.importRemoteConnectionAccount(remoteAccount, activate: true)
 
         var refreshedAccountIDs: [String] = []
         let service = OpenAIOAuthRefreshService(

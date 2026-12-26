@@ -19,6 +19,7 @@ enum CodexSyncError: LocalizedError {
     case missingRequestTarget
     case missingProviderBaseURL
     case unsafeOpenAIFallback
+    case loginMismatch
 
     var errorDescription: String? {
         switch self {
@@ -30,6 +31,7 @@ enum CodexSyncError: LocalizedError {
         case .missingRemoteConnectionAccount: return "未找到 OAuth 登录身份"
         case .missingRequestTarget: return "需要先选择请求目标"
         case .missingProviderBaseURL: return "第三方服务需要有效的 HTTP 或 HTTPS API 地址"
+        case .loginMismatch: return L.zh ? "登录身份校验失败，请重新检查账号设置。" : "Login verification failed. Check your account settings."
         case .unsafeOpenAIFallback: return "无法安全恢复 OpenAI 默认路由：请先登录有效的 OpenAI OAuth 账号"
         }
     }
@@ -136,7 +138,7 @@ struct CodexSyncService: CodexSynchronizing {
 
     // Read-only check for independent edits while the menu is open. Never log file contents.
     func matchesRoute(_ route: ResolvedCodexRoute, config: CodexBarConfig) -> Bool {
-        guard let text = readString(CodexPaths.configTomlURL) else { return false }
+        guard matchesLogin(route), let text = readString(CodexPaths.configTomlURL) else { return false }
         let id = rootSettingValue(text, key: "model_provider")
         let base = rootSettingValue(text, key: "openai_base_url")
         if route.targetProvider.kind == .openAIOAuth {
@@ -179,6 +181,7 @@ struct CodexSyncService: CodexSynchronizing {
         do {
             if let authData {
                 try self.writeSecureFile(authData, CodexPaths.authURL)
+                guard matchesLogin(route) else { throw CodexSyncError.loginMismatch }
             }
             try self.writeSecureFile(tomlData, CodexPaths.configTomlURL)
             guard self.readData(CodexPaths.configTomlURL) == tomlData else {
@@ -267,6 +270,28 @@ struct CodexSyncService: CodexSynchronizing {
         } else if self.fileExists(url) {
             try self.removeFileIfPresent(url)
         }
+    }
+
+    private func matchesLogin(_ route: ResolvedCodexRoute) -> Bool {
+        // An unpinned relay does not own the ChatGPT login.
+        guard route.authAccount.kind == .oauthTokens else { return true }
+        guard let data = readData(CodexPaths.authURL),
+              let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              auth["auth_mode"] as? String == "chatgpt",
+              let tokens = auth["tokens"] as? [String: Any],
+              let remoteID = tokens["account_id"] as? String, !remoteID.isEmpty,
+              remoteID == route.authAccount.openAIAccountId,
+              let live = tokens["access_token"] as? String, !live.isEmpty,
+              let expected = route.authAccount.accessToken else { return false }
+        if live == expected { return true }
+        // A refresh may rotate credentials. Team members can share an account_id.
+        let localID = AccountBuilder.localAccountID(fromAccessToken: expected)
+        guard !localID.isEmpty, AccountBuilder.localAccountID(fromAccessToken: live) == localID,
+              AccountBuilder.openAIAccountID(fromAccessToken: live) == remoteID else { return false }
+        if let user = AccountBuilder.chatGPTUserID(fromAccessToken: expected) {
+            return user == AccountBuilder.chatGPTUserID(fromAccessToken: live)
+        }
+        return localID != remoteID
     }
 
     private func hasUsableOpenAIOAuth() -> Bool {

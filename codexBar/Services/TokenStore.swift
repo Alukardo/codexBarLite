@@ -141,6 +141,23 @@ struct DesktopRouteSnapshot: Codable, Equatable {
     let accountID: String
     let pool: Bool
     var processes: Set<pid_t>
+    // nil for snapshots created before login changes were tracked.
+    struct Login: Codable, Equatable {
+        let pinned: Bool
+        let accountID: String?
+
+        init(_ route: ResolvedCodexRoute) {
+            pinned = route.usesFixedOAuthIdentity
+            accountID = route.authAccount.kind == .oauthTokens ? route.authAccount.id : nil
+        }
+    }
+    var login: Login?
+
+    func matchesTarget(_ route: ResolvedCodexRoute) -> Bool {
+        let usesPool = route.mode == .aggregateGateway && route.routesOpenAITargetThroughGateway
+        return providerID == route.targetProvider.id && pool == usesPool && (pool || accountID == route.targetAccount.id)
+    }
+
     static let reminderKey = "codexbar.remindAfterRouteSwitch"
     static var file: URL { CodexPaths.codexBarRoot.appendingPathComponent("pending-desktop-route.json") }
 }
@@ -156,6 +173,13 @@ final class TokenStore: ObservableObject {
 
     var isRouteListenerReady: Bool { self.openAIAccountGatewayService.isRouteListenerReady }
     @Published private(set) var pendingDesktopRoute: DesktopRouteSnapshot?
+
+    // An identity-only change must not freeze live pool traffic on the previous account.
+    var pendingTargetChange: DesktopRouteSnapshot? {
+        guard let pendingDesktopRoute, let route = resolvedRoute,
+              pendingDesktopRoute.matchesTarget(route) else { return pendingDesktopRoute }
+        return nil
+    }
 
     private func setPendingRoute(_ value: DesktopRouteSnapshot?) {
         guard value != pendingDesktopRoute else { return }
@@ -178,10 +202,8 @@ final class TokenStore: ObservableObject {
         guard var snapshot else { return nil }
         snapshot.processes.formIntersection(running)
         if !running.isEmpty && snapshot.processes.isEmpty { return nil }
-        if let route = resolvedRoute, snapshot.providerID == route.targetProvider.id {
-            let pool = route.mode == .aggregateGateway && route.routesOpenAITargetThroughGateway
-            if snapshot.pool == pool && (pool || snapshot.accountID == route.targetAccount.id) { return nil }
-        }
+        if let route = resolvedRoute, snapshot.matchesTarget(route),
+           snapshot.login == nil || snapshot.login == DesktopRouteSnapshot.Login(route) { return nil }
         return snapshot
     }
 
@@ -213,13 +235,11 @@ final class TokenStore: ObservableObject {
             return reconciledDesktopRoute(pending, running: running)
         }
         guard !running.isEmpty, let old = try? CodexRouteResolver.resolve(config: previous),
-              let next = resolvedRoute else { return nil }
+              resolvedRoute != nil else { return nil }
         let pool = old.mode == .aggregateGateway && old.routesOpenAITargetThroughGateway
         let original = DesktopRouteSnapshot(providerID: old.targetProvider.id,
                                              accountID: pool ? (aggregateRoutedAccountID ?? "") : old.targetAccount.id,
-                                             pool: pool, processes: running)
-        guard old.targetProvider.id != next.targetProvider.id || old.targetAccount.id != next.targetAccount.id ||
-                old.mode != next.mode else { return nil }
+                                             pool: pool, processes: running, login: .init(old))
         return reconciledDesktopRoute(original, running: running)
     }
 
@@ -246,7 +266,8 @@ final class TokenStore: ObservableObject {
     private func commitRoute(from previous: CodexBarConfig, sync: Bool = true) throws {
         do {
             let pending = desktopSnapshot(before: previous)
-            try self.persist(syncCodex: sync, previousMode: previous.openAI.accountUsageMode)
+            try self.persist(syncCodex: sync, previousMode: previous.openAI.accountUsageMode,
+                             verifyPin: previous.openAI.remoteConnectionAccountID != config.openAI.remoteConnectionAccountID)
             setPendingRoute(pending)
             refreshDesktopRoute()
         } catch {
@@ -1035,14 +1056,14 @@ final class TokenStore: ObservableObject {
 
     func importRemoteConnectionAccount(
         _ account: TokenAccount,
-        activate: Bool = true,
+        activate: Bool = false,
         reconcileActiveAuth: Bool = true
     ) throws -> TokenAccount {
         let previousRemoteConnectionAccountID = self.config.openAI.remoteConnectionAccountID
         let previousHybridTargetSelection = self.config.openAI.hybridTargetSelection
         let stored = self.config.upsertRemoteConnectionAccount(account)
-        if !activate {
-            self.config.openAI.remoteConnectionAccountID = previousRemoteConnectionAccountID
+        if activate {
+            self.config.setRemoteConnectionAccountID(stored.id)
         }
         let shouldSyncCodex = self.shouldSyncCodexAfterSavingSettings(
             requests: SettingsSaveRequests(
@@ -1340,6 +1361,12 @@ final class TokenStore: ObservableObject {
     func saveSettings(_ requests: SettingsSaveRequests) throws {
         guard requests.isEmpty == false else { return }
 
+        // Keep credentials rotated by Codex before replacing the outgoing login.
+        if let request = requests.openAIAccount,
+           request.remoteConnectionAccountID != self.config.openAI.remoteConnectionAccountID,
+           let outgoing = currentOAuthAuthAccountID {
+            _ = try reconcileAuthJSONIfNeeded(accountID: outgoing)
+        }
         let previous = self.config
         let previousUsageMode = self.config.openAI.accountUsageMode
         let previousWebSocketSupportOverride = self.config.openAI.webSocketSupportOverride
@@ -1510,24 +1537,27 @@ final class TokenStore: ObservableObject {
     }
 
     private func persist(syncCodex: Bool, reconcileActiveAuth: Bool = true,
-                         previousMode: CodexBarOpenAIAccountUsageMode? = nil) throws {
+                         previousMode: CodexBarOpenAIAccountUsageMode? = nil, verifyPin: Bool = false) throws {
         if syncCodex, reconcileActiveAuth,
            let authAccountID = self.currentOAuthAuthAccountID {
             _ = self.absorbNewerAuthJSONIfNeeded(accountID: authAccountID)
         }
-        let before = syncCodex ? try? Data(contentsOf: CodexPaths.barConfigURL) : nil
+        let before = (syncCodex || verifyPin) ? try? Data(contentsOf: CodexPaths.barConfigURL) : nil
         try self.configStore.save(self.config)
-        if syncCodex {
-            do {
+        do {
+            if verifyPin, try self.configStore.load().openAI.remoteConnectionAccountID != self.config.openAI.remoteConnectionAccountID {
+                throw CodexSyncError.loginMismatch
+            }
+            if syncCodex {
                 try self.syncService.synchronize(config: self.config)
                 self.routeChangedAt = Date()
                 self.routeIssue = nil
-            } catch {
-                if let before { try CodexPaths.writeSecureFile(before, to: CodexPaths.barConfigURL) }
-                throw error
+                verifySavedRoute()
             }
+        } catch {
+            if let before { try CodexPaths.writeSecureFile(before, to: CodexPaths.barConfigURL) }
+            throw error
         }
-        if syncCodex { verifySavedRoute() }
         if let previousMode, previousMode != self.config.openAI.accountUsageMode {
             self.captureAggregateGatewayLeasesIfNeeded(previousMode: previousMode, newMode: self.config.openAI.accountUsageMode)
         }
@@ -1963,17 +1993,14 @@ final class TokenStore: ObservableObject {
         guard let openAIAccountRequest = requests.openAIAccount else { return false }
         let oauthProviderID = updatedConfig.oauthProvider()?.id
         let openAIIsSelected = updatedConfig.active.providerId == oauthProviderID
-        if openAIAccountRequest.webSocketSupportOverride != previousWebSocketSupportOverride {
+        if openAIAccountRequest.webSocketSupportOverride != previousWebSocketSupportOverride ||
+            openAIAccountRequest.remoteConnectionAccountID != previousRemoteConnectionAccountID {
             return updatedConfig.activeProvider() != nil ||
                 updatedConfig.requestTargetProvider() != nil
         }
         if openAIAccountRequest.accountUsageMode != previousUsageMode {
             return openAIIsSelected ||
                 openAIAccountRequest.accountUsageMode == .aggregateGateway
-        }
-        if openAIAccountRequest.remoteConnectionAccountID != previousRemoteConnectionAccountID {
-            return updatedConfig.activeProvider() != nil ||
-                updatedConfig.requestTargetProvider() != nil
         }
         if openAIAccountRequest.hybridTargetSelection != previousHybridTargetSelection {
             return updatedConfig.activeProvider() != nil ||

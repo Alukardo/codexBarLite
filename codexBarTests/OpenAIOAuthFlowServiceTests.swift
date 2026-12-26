@@ -219,7 +219,7 @@ final class OpenAIOAuthFlowServiceTests: CodexBarTestCase {
         XCTAssertEqual(result.account.remoteAccountId, "acct_remote_only")
 
         let config = try CodexBarConfigStore().loadOrMigrate()
-        XCTAssertEqual(config.openAI.remoteConnectionAccountID, "user-remote__acct_remote_only")
+        XCTAssertNil(config.openAI.remoteConnectionAccountID)
         XCTAssertEqual(config.remoteConnectionTokenAccounts().map(\.accountId), ["user-remote__acct_remote_only"])
         XCTAssertTrue(config.oauthTokenAccounts().isEmpty)
         XCTAssertFalse(FileManager.default.fileExists(atPath: CodexPaths.oauthFlowsDirectoryURL.appendingPathComponent("\(started.flowID).json").path))

@@ -403,10 +403,13 @@ struct MenuBarView: View {
                         .padding(.bottom, 8)
                         .accessibilityIdentifier("codexbar.route.feedback")
                 } else if remindAfterSwitch && store.pendingDesktopRoute != nil {
+                    let loginOnly = store.pendingTargetChange == nil
                     self.openAIStatusBanner(.init(
                         title: L.zh ? "请重启 Codex 刷新状态" : "Restart Codex to refresh",
-                        message: L.zh
-                            ? "旧会话可能继续消耗原供应商额度。请保存任务，完全退出并重开 Codex。集成版请重启 ChatGPT，独立 CLI 需单独重启。"
+                        message: loginOnly
+                            ? (L.zh ? "登录设置已更改。请保存工作并重启 Codex 或集成版 ChatGPT，独立 CLI 需单独重启。"
+                                    : "Login settings changed. Save your work and restart Codex or ChatGPT. Restart separate CLI sessions too.")
+                            : L.zh ? "旧会话可能继续消耗原供应商额度。请保存任务，完全退出并重开 Codex。集成版请重启 ChatGPT，独立 CLI 需单独重启。"
                             : "Old sessions may still charge the previous provider. Save your work, quit and reopen Codex or its ChatGPT host. Restart separate CLI sessions too.",
                         actionTitle: nil, tone: .warning
                     ))
@@ -472,7 +475,7 @@ struct MenuBarView: View {
     }
 
     private var activeOpenAIAccount: TokenAccount? {
-        if let pending = store.pendingDesktopRoute {
+        if let pending = store.pendingTargetChange {
             guard pending.providerID == store.config.oauthProvider()?.id else { return nil }
             return store.oauthAccount(accountID: pending.accountID)
         }
@@ -546,10 +549,18 @@ struct MenuBarView: View {
         let before = targetLabel(original, old.accountID, pool: old.pool)
         let after = targetLabel(route.targetProvider, route.targetAccount.id, pool: isAutomatic)
         return VStack(alignment: .leading, spacing: 5) {
-            Text((L.zh ? "请求目标（重启前）· " : "Before restart · ") + before)
-                .font(MenuSurface.font(size: 11, weight: .semibold))
-            Text((L.zh ? "已保存的新目标 · " : "Saved target · ") + after)
-                .font(MenuSurface.font(size: 11, weight: .medium))
+            if old.matchesTarget(route) {
+                Text((L.zh ? "请求目标未变 · " : "Unchanged target · ") + after)
+                    .font(MenuSurface.font(size: 11, weight: .semibold))
+                Text(route.usesFixedOAuthIdentity
+                     ? (L.zh ? "已固定登录身份，旧会话可能仍使用之前的身份。" : "Login pinned. Existing sessions may still use the previous login.")
+                     : (L.zh ? "已取消固定登录身份，旧会话可能仍保留原登录。" : "Login unpinned. Existing sessions may retain their login."))
+            } else {
+                Text((L.zh ? "请求目标（重启前）· " : "Before restart · ") + before)
+                    .font(MenuSurface.font(size: 11, weight: .semibold))
+                Text((L.zh ? "已保存的新目标 · " : "Saved target · ") + after)
+                    .font(MenuSurface.font(size: 11, weight: .medium))
+            }
             Text(observationSummary(original: original, destination: route.targetProvider))
                 .foregroundStyle(.secondary)
         }
@@ -582,8 +593,8 @@ struct MenuBarView: View {
             || (self.store.activeProvider != nil && self.store.activeProviderAccount != nil) {
             VStack(alignment: .leading, spacing: 10) {
                 if store.routeFileMismatch {
-                    Text(L.zh ? "状态待确认：Codex 配置与面板目标不一致或无法读取，请检查配置。"
-                              : "Unconfirmed route. Codex configuration differs or cannot be read.")
+                    Text(L.zh ? "请检查 Codex 的登录身份和请求目标，当前配置不匹配或无法读取。"
+                              : "Check the Codex login and target. The configuration differs or cannot be read.")
                         .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -1800,7 +1811,7 @@ struct MenuBarView: View {
             ? (gatewayTraffic.active.isEmpty ? store.aggregateRoutedAccountID == id : gatewayTraffic.active.contains(id))
             : official && route?.targetAccount.id == id
         let provider = store.config.oauthProvider()
-        let current = store.pendingDesktopRoute.map { $0.providerID == provider?.id && $0.accountID == id } ?? selected
+        let current = store.pendingTargetChange.map { $0.providerID == provider?.id && $0.accountID == id } ?? selected
         let model = provider?.accounts.first(where: { $0.id == id })?.selectedModelID
             ?? provider?.defaultModel ?? store.config.global.defaultModel
         var failure = requestFailure(provider?.id ?? "", id)
@@ -1818,7 +1829,7 @@ struct MenuBarView: View {
         }
         if account.apiKey?.isEmpty != false { return .warning(L.zh ? "缺少 API Key" : "Missing API key") }
         if let failure = requestFailure(site.id, account.id) { return .warning(failure) }
-        if let old = store.pendingDesktopRoute {
+        if let old = store.pendingTargetChange {
             return old.providerID == site.id && old.accountID == account.id ? .current : .idle
         }
         guard let route = store.resolvedRoute, route.targetProvider.id == site.id,
@@ -1843,7 +1854,7 @@ struct MenuBarView: View {
             direct = relay.destination
             bridge = local
         }
-        let pending = store.pendingDesktopRoute
+        let pending = store.pendingTargetChange
         let previousURL: URL? = pending.map { snapshot in
             let provider = store.config.provider(id: snapshot.providerID)
             if provider?.kind == .openAIOAuth { return OpenAIAccountGatewayConfiguration.upstreamResponsesURL.deletingLastPathComponent() }

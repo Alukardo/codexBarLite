@@ -1365,7 +1365,6 @@ extension CodexBarConfig {
         if let provider = self.oauthProvider(),
            let existingMainAccount = self.oauthStoredAccount(in: provider, matching: normalized.accountId)
             ?? self.oauthStoredAccount(in: provider, matching: normalized.remoteAccountId) {
-            self.openAI.remoteConnectionAccountID = existingMainAccount.id
             self.normalizeRemoteConnectionAccounts()
             return existingMainAccount
         }
@@ -1410,7 +1409,6 @@ extension CodexBarConfig {
             self.openAI.remoteConnectionAccounts.append(updated)
         }
 
-        self.openAI.remoteConnectionAccountID = updated.id
         self.normalizeRemoteConnectionAccounts()
         return self.remoteOnlyConnectionAccount(matching: updated.id) ?? updated
     }

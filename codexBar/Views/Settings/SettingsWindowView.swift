@@ -488,17 +488,11 @@ private struct SettingsAccountsPage: View {
     }
 
     private func startRemoteConnectionLogin() {
-        OpenAILoginCoordinator.shared.startRemoteConnectionLogin { account in
-            self.store.load()
+        OpenAILoginCoordinator.shared.startRemoteConnectionLogin { _ in
             self.coordinator.reconcileExternalState(
                 config: self.store.config,
                 accounts: self.store.accounts,
                 historicalModels: self.store.historicalModels
-            )
-            self.coordinator.update(
-                \.remoteConnectionAccountID,
-                to: account.accountId,
-                field: .remoteConnectionAccountID
             )
         }
     }
