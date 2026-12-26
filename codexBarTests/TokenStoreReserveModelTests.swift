@@ -387,6 +387,7 @@ private final class ReserveModelGatewaySpy: OpenAIAccountGatewayControlling {
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     ) { self.lastMode = accountUsageMode }

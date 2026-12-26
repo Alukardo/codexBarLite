@@ -529,6 +529,7 @@ struct CodexBarOpenAISettings: Codable, Equatable {
     var hybridTargetSelection: CodexBarHybridTargetSelection?
     var aggregateGatewayProxyURL: String?
     var reserveActiveAccountQuota: Bool
+    var reservedPoolAccountIDs: Set<String> = []
     var reserveActiveAccountQuotaPercent: Int
     var showsQuotaWindowStart: Bool
     var webSocketSupportOverride: CodexWebSocketSupportOverride
@@ -548,6 +549,7 @@ struct CodexBarOpenAISettings: Codable, Equatable {
         case hybridTargetSelection
         case aggregateGatewayProxyURL
         case reserveActiveAccountQuota
+        case reservedPoolAccountIDs
         case reserveActiveAccountQuotaPercent
         case showsQuotaWindowStart
         case webSocketSupportOverride
@@ -629,6 +631,7 @@ struct CodexBarOpenAISettings: Codable, Equatable {
         self.aggregateGatewayProxyURL = Self.normalizedAggregateGatewayProxyURL(
             try container.decodeIfPresent(String.self, forKey: .aggregateGatewayProxyURL)
         )
+        self.reservedPoolAccountIDs = try container.decodeIfPresent(Set<String>.self, forKey: .reservedPoolAccountIDs) ?? []
         self.reserveActiveAccountQuota = try container.decodeIfPresent(
             Bool.self,
             forKey: .reserveActiveAccountQuota
@@ -1468,6 +1471,10 @@ extension CodexBarConfig {
             ?? provider.accounts.first(where: { $0.id == storedAccountID })
             ?? CodexBarProviderAccount.fromTokenAccount(account, existingID: storedAccountID)
 
+        if openAI.reservedPoolAccountIDs.contains(storedAccountID),
+           !account.hasReachedPrimaryReserve(reservePercent: openAI.reserveActiveAccountQuotaPercent) {
+            openAI.reservedPoolAccountIDs.remove(storedAccountID)
+        }
         let credentialsChanged = self.oauthCredentialsChanged(
             existing: existingStoredAccount,
             updated: storedAccount
@@ -1749,6 +1756,7 @@ extension CodexBarConfig {
     }
 
     mutating func removeOpenAIAccountOrder(accountID: String) {
+        self.openAI.reservedPoolAccountIDs.remove(accountID)
         self.openAI.accountOrder.removeAll { $0 == accountID }
         if self.openAI.remoteConnectionAccountID == accountID {
             self.openAI.remoteConnectionAccountID = nil
@@ -1857,6 +1865,7 @@ extension CodexBarConfig {
         self.openAI.accountOrder = Self.uniqueAccountIDs(
             from: self.openAI.accountOrder.map { accountIDMapping[$0] ?? $0 }
         )
+        self.openAI.reservedPoolAccountIDs = Set(self.openAI.reservedPoolAccountIDs.map { accountIDMapping[$0] ?? $0 })
         self.openAI.remoteConnectionAccounts = self.openAI.remoteConnectionAccounts.map { stored in
             var updated = stored
             if let remappedID = accountIDMapping[stored.id] {

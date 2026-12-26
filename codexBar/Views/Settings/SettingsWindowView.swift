@@ -392,8 +392,18 @@ private struct SettingsAccountsPage: View {
                     .accessibilityIdentifier("codexbar.reserve-active-quota-toggle")
                     if let id = store.config.oauthProvider()?.activeAccount?.id,
                        let item = coordinator.orderedAccounts.first(where: { $0.id == id }) {
-                        Text((L.zh ? "预留账号  " : "Reserve for  ") + item.title)
+                        Text((L.zh ? "基础账号  " : "Pool base  ") + item.title)
                             .font(.system(size: 11)).foregroundStyle(SettingsPalette.muted)
+                    }
+                    if coordinator.draft.reserveActiveAccountQuota {
+                        let held = coordinator.orderedAccounts.filter {
+                            store.config.openAI.reservedPoolAccountIDs.contains($0.id) && $0.id != store.config.active.accountId
+                        }
+                        if !held.isEmpty {
+                            Text((L.zh ? "仍在预留  " : "Still reserved  ") + held.map(\.title).joined(separator: " · "))
+                                .font(.system(size: 11)).foregroundStyle(SettingsPalette.muted)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Stepper(value: self.quotaReservePercent, in: 1...100) {
                         HStack(spacing: 6) {
@@ -410,7 +420,7 @@ private struct SettingsAccountsPage: View {
                     }
                     .accessibilityIdentifier("codexbar.reserve-active-quota-percent-stepper")
                     .disabled(!coordinator.draft.reserveActiveAccountQuota)
-                    Text(L.zh ? "剩余额度达到预留比例时，该账号停止接收新请求。其他账号用尽时仍保留这部分额度。" : "At this threshold the account stops taking new requests, even if other accounts run out.")
+                    Text(L.zh ? "达到预留线后，基础账号停止接收新请求。未固定登录身份时，自动切换到可用账号，原账号的预留额度保留至恢复。" : "At the threshold, the base account stops taking new requests. Unpinned logins switch to an eligible account. The previous reserve stays protected until recovery.")
                         .font(.system(size: 11))
                         .foregroundStyle(SettingsPalette.muted)
                         .fixedSize(horizontal: false, vertical: true)

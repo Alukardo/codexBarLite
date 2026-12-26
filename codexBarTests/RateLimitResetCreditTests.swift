@@ -444,6 +444,7 @@ private final class NoopResetCreditGatewayController: OpenAIAccountGatewayContro
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     ) {}

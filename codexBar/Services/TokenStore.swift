@@ -361,9 +361,10 @@ final class TokenStore: ObservableObject {
 
         NotificationCenter.default.publisher(for: .openAIAccountGatewayDidRouteAccount)
             .receive(on: RunLoop.main)
-            .sink { [weak self] _ in
-                guard let self else { return }
+            .sink { [weak self] event in
+                guard let self, event.object as? OpenAIAccountGatewayControlling === self.openAIAccountGatewayService else { return }
                 self.aggregateRoutedAccountID = self.openAIAccountGatewayService.currentRoutedAccountID()
+                self.rotatePoolLoginIfNeeded()
             }
             .store(in: &self.cancellables)
 
@@ -377,6 +378,7 @@ final class TokenStore: ObservableObject {
                     pendingDesktopRoute = saved
                     refreshDesktopRoute()
                 }
+                rotatePoolLoginIfNeeded()
             } catch { self.routeIssue = "配置同步失败：" + error.localizedDescription }
         } else if self.config.active.providerId != nil || self.config.openAI.hybridTargetSelection != nil {
             self.routeIssue = "无法解析请求目标，请检查供应商和账号。"
@@ -498,6 +500,11 @@ final class TokenStore: ObservableObject {
         }
         let previousConfig = self.config
         _ = try self.config.activateOAuthAccount(accountID: account.accountId)
+        if automatic, previousConfig.openAI.reserveActiveAccountQuota,
+           let outgoing = activeAccount(),
+           outgoing.hasReachedActivePrimaryReserveForAggregateRouting(reservePercent: previousConfig.openAI.reserveActiveAccountQuotaPercent) {
+            self.config.openAI.reservedPoolAccountIDs.insert(outgoing.accountId)
+        }
         if !automatic {
             self.config.setOpenAIAccountUsageMode(.switchAccount)
             self.config.captureSwitchModeSelection()
@@ -572,6 +579,48 @@ final class TokenStore: ObservableObject {
 
     var gatewayTraffic: GatewayTraffic { openAIAccountGatewayService.trafficSnapshot() }
 
+    /// Ignore normal distribution, transport errors and short rate limits.
+    func rotatePoolLoginIfNeeded(now: Date = Date()) {
+        guard config.openAI.accountUsageMode == .aggregateGateway,
+              config.openAI.remoteConnectionAccountID == nil,
+              config.openAI.hybridTargetSelection == nil,
+              let route = resolvedRoute, route.routesOpenAITargetThroughGateway,
+              let base = activeAccount(), base.accountId == route.authAccount.id else { return }
+
+        let traffic = gatewayTraffic
+        let recentlyChecked = !base.isUsageSnapshotStale(maxAge: OpenAIUsagePollingPolicy.allAccountsRefreshInterval, now: now)
+        let primaryEmpty = base.primaryExhausted && (base.primaryResetAt.map { $0 > now } ?? recentlyChecked)
+        let secondaryEmpty = base.secondaryExhausted && (base.secondaryResetAt.map { $0 > now } ?? recentlyChecked)
+        let exhausted = primaryEmpty || secondaryEmpty || traffic.exhausted.contains(base.accountId)
+        let reserved = config.openAI.reserveActiveAccountQuota &&
+            base.hasReachedActivePrimaryReserveForAggregateRouting(reservePercent: config.openAI.reserveActiveAccountQuotaPercent) &&
+            (base.primaryResetAt.map { $0 > now } ?? recentlyChecked)
+        guard exhausted || reserved else { return }
+
+        let eligible = accounts.filter { candidate in
+            guard candidate.accountId != base.accountId, candidate.isAvailableForNextUseRouting,
+                  !traffic.blocked.contains(candidate.accountId), traffic.failures[candidate.accountId] == nil,
+                  !candidate.accessToken.isEmpty, !candidate.refreshToken.isEmpty, !candidate.idToken.isEmpty,
+                  candidate.expiresAt.map({ $0 > now }) ?? true else { return false }
+            var proposed = config
+            guard (try? proposed.activateOAuthAccount(accountID: candidate.accountId)) != nil,
+                  (try? CodexRouteResolver.resolve(config: proposed))?.routesOpenAITargetThroughGateway == true else { return false }
+            // Check the reserve as it would apply after promotion, not while inactive.
+            return !config.openAI.reserveActiveAccountQuota || !candidate.hasReachedPrimaryReserve(
+                reservePercent: config.openAI.reserveActiveAccountQuotaPercent
+            )
+        }
+        let routed = traffic.exhausted.contains(base.accountId) ? openAIAccountGatewayService.currentRoutedAccountID() : nil
+        guard let next = eligible.first(where: { $0.accountId == routed }) ?? eligible.min(by: {
+            OpenAIAccountListLayout.accountPrecedes($0, $1, quotaSortSettings: config.openAI.quotaSort)
+        }) else { return }
+        do {
+            try activate(next, reason: exhausted ? .autoExhausted : .autoThreshold, automatic: true, forced: exhausted)
+        } catch {
+            routeIssue = (L.zh ? "自动切换基础登录账号失败：" : "Pool login switch failed: ") + error.localizedDescription
+        }
+    }
+
     func setOfficialPoolEnabled(_ enabled: Bool) throws {
         refreshDesktopRoute()
         let alreadyEnabled = isOfficialPoolSelected && resolvedRoute?.routesOpenAITargetThroughGateway == true
@@ -612,6 +661,7 @@ final class TokenStore: ObservableObject {
         self.config = proposed
         try self.commitRoute(from: previous)
         try self.appendSwitchJournal(previousAccountID: previous.active.accountId)
+        if enabled { rotatePoolLoginIfNeeded() }
     }
 
     func activateCustomProvider(providerID: String, accountID: String) throws {
@@ -1388,6 +1438,7 @@ final class TokenStore: ObservableObject {
             (try? CodexRouteResolver.resolve(config: previous))?.targetProvider.id != self.resolvedRoute?.targetProvider.id
         try self.commitRoute(from: previous, sync: shouldSyncCodex || targetChanged)
         if targetChanged { try self.appendSwitchJournal(previousAccountID: previous.active.accountId) }
+        if requests.openAIAccount != nil { rotatePoolLoginIfNeeded() }
     }
 
     private func updateProviderDefaultModel(
@@ -1636,6 +1687,11 @@ final class TokenStore: ObservableObject {
             accountUsageMode: publishedGatewayMode,
             reserveActiveAccountQuota: self.config.openAI.reserveActiveAccountQuota,
             reserveActiveAccountQuotaPercent: self.config.openAI.reserveActiveAccountQuotaPercent,
+            loginPolicy: PoolLoginPolicy(
+                preferredID: isOfficialPoolSelected && config.openAI.remoteConnectionAccountID == nil &&
+                    route?.routesOpenAITargetThroughGateway == true ? route?.authAccount.id : nil,
+                reservedIDs: config.openAI.reservedPoolAccountIDs
+            ),
             defaultProxy: self.openAIAggregateGatewayDefaultProxy(),
             proxyByAccountID: self.openAIAggregateGatewayProxyByAccountID()
         )

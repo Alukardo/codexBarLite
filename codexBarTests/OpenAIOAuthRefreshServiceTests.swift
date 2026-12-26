@@ -487,6 +487,7 @@ private final class NoopGatewayController: OpenAIAccountGatewayControlling {
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     ) {}

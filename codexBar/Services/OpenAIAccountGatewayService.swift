@@ -9,6 +9,11 @@ extension Notification.Name {
     )
 }
 
+struct PoolLoginPolicy: Equatable {
+    var preferredID: String?
+    var reservedIDs: Set<String> = []
+}
+
 protocol OpenAIAccountGatewayControlling: AnyObject {
     func setLegacyRoute(_ route: LegacyThreadRoute?)
     var isRouteListenerReady: Bool { get }
@@ -20,6 +25,7 @@ protocol OpenAIAccountGatewayControlling: AnyObject {
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     )
@@ -32,6 +38,7 @@ protocol OpenAIAccountGatewayControlling: AnyObject {
 nonisolated struct GatewayTraffic: Equatable, Sendable {
     var active: Set<String> = []
     var blocked: Set<String> = []
+    var exhausted: Set<String> = []
     var failures: [String: Int] = [:]
 }
 
@@ -716,6 +723,7 @@ private struct OpenAIAccountGatewaySnapshot {
     var accountUsageMode: CodexBarOpenAIAccountUsageMode
     var reserveActiveAccountQuota: Bool
     var reserveActiveAccountQuotaPercent: Int
+    var loginPolicy: PoolLoginPolicy
     var defaultProxy: OpenAIAccountGatewayConfiguredProxy?
     var proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     var stickyBindings: [String: StickyBinding]
@@ -723,7 +731,9 @@ private struct OpenAIAccountGatewaySnapshot {
 
     func reservesOrdinaryQuota(for account: TokenAccount) -> Bool {
         self.accountUsageMode == .aggregateGateway &&
-            self.reserveActiveAccountQuota && account.hasReachedActivePrimaryReserveForAggregateRouting(
+            self.reserveActiveAccountQuota &&
+            (account.isActive || loginPolicy.reservedIDs.contains(account.accountId)) &&
+            account.hasReachedPrimaryReserve(
                 reservePercent: self.reserveActiveAccountQuotaPercent
             )
     }
@@ -759,10 +769,12 @@ private struct StickyBinding {
 }
 
 private struct RuntimeBlockedAccount {
+    let exhausted: Bool
     let retryAt: Date
 }
 
 private struct OpenAIAccountProtocolSignal {
+    var exhausted = false
     let message: String?
     let retryAt: Date?
 }
@@ -914,6 +926,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     private var accountUsageMode: CodexBarOpenAIAccountUsageMode = .switchAccount
     private var reserveActiveAccountQuota = false
     private var reserveActiveAccountQuotaPercent = 5
+    private var loginPolicy = PoolLoginPolicy()
     private var defaultProxy: OpenAIAccountGatewayConfiguredProxy?
     private var proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy] = [:]
     private var explicitProxySessions: [OpenAIAccountGatewayConfiguredProxy: URLSession] = [:]
@@ -942,7 +955,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let active = Set(self.trafficCounts.keys)
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
-            return GatewayTraffic(active: active, blocked: blocked, failures: failures)
+            let exhausted = blocked.filter { self.runtimeBlockedAccounts[$0]?.exhausted == true }
+            return GatewayTraffic(active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
     }
 
@@ -1035,6 +1049,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool = false,
         reserveActiveAccountQuotaPercent: Int = 5,
+        loginPolicy: PoolLoginPolicy = .init(),
         defaultProxy: OpenAIAccountGatewayConfiguredProxy? = nil,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy] = [:]
     ) {
@@ -1043,6 +1058,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         let proxiesInUse = Set(Array(filteredProxyByAccountID.values) + [defaultProxy].compactMap { $0 })
         self.stateQueue.async {
             self.recentFailures = self.recentFailures.filter { knownIDs.contains($0.key) }
+            self.loginPolicy = loginPolicy
             self.accounts = accounts
             self.quotaSortSettings = quotaSortSettings
             self.accountUsageMode = accountUsageMode
@@ -1257,7 +1273,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     previewedMessages = messages
                     break
                 case .accountSignal(let signal):
-                    self.runtimeBlockAccount(established.account, suggestedRetryAt: signal.retryAt)
+                    self.runtimeBlockAccount(established.account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                     self.clearBinding(stickyKey: stickyKey, accountID: established.account.accountId)
                     established.task.cancel(with: .goingAway, reason: nil)
                     established = try await self.establishUpstreamWebSocket(
@@ -1308,6 +1324,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 accountUsageMode: self.accountUsageMode,
                 reserveActiveAccountQuota: self.reserveActiveAccountQuota,
                 reserveActiveAccountQuotaPercent: self.reserveActiveAccountQuotaPercent,
+                loginPolicy: self.loginPolicy,
                 defaultProxy: self.defaultProxy,
                 proxyByAccountID: self.proxyByAccountID,
                 stickyBindings: self.stickyBindings,
@@ -1370,12 +1387,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             )
         }
 
-        if let stickyKey,
-           let stickyAccountID = snapshot.stickyBindings[stickyKey]?.accountID,
-           let index = ordered.firstIndex(where: { $0.accountId == stickyAccountID }) {
-            let stickyAccount = ordered.remove(at: index)
-            ordered.insert(stickyAccount, at: 0)
+        // Existing threads stay bound when possible. New threads prefer the pool login.
+        func prioritize(_ id: String?) {
+            guard let id, let index = ordered.firstIndex(where: { $0.accountId == id }), index > 0 else { return }
+            let account = ordered.remove(at: index)
+            ordered.insert(account, at: 0)
         }
+        prioritize(snapshot.loginPolicy.preferredID)
+        if let stickyKey { prioritize(snapshot.stickyBindings[stickyKey]?.accountID) }
 
         return ordered
     }
@@ -1384,6 +1403,11 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         var routeChanged = false
         var shouldRecordRoute = false
         self.stateQueue.sync {
+            // A sticky thread can fail over to the same account another thread just used.
+            if let base = self.accounts.first(where: { $0.isActive }),
+               self.runtimeBlockedAccounts[base.accountId]?.exhausted == true {
+                routeChanged = true
+            }
             if self.lastRoutedAccountID != accountID {
                 self.lastRoutedAccountID = accountID
                 routeChanged = true
@@ -1446,14 +1470,20 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     private func runtimeBlockAccount(
         _ account: TokenAccount,
-        suggestedRetryAt: Date?
+        suggestedRetryAt: Date?,
+        exhausted: Bool = false
     ) {
         let retryAt = self.resolvedRuntimeBlockRetryAt(
             for: account,
             suggestedRetryAt: suggestedRetryAt
         )
         self.stateQueue.sync {
-            self.runtimeBlockedAccounts[account.accountId] = RuntimeBlockedAccount(retryAt: retryAt)
+            let previous = self.runtimeBlockedAccounts[account.accountId]
+            let stillExhausted = previous?.exhausted == true && (previous?.retryAt ?? .distantPast) > Date()
+            self.runtimeBlockedAccounts[account.accountId] = RuntimeBlockedAccount(
+                exhausted: exhausted || stillExhausted,
+                retryAt: stillExhausted ? max(previous?.retryAt ?? retryAt, retryAt) : retryAt
+            )
             if self.lastRoutedAccountID == account.accountId {
                 self.lastRoutedAccountID = nil
             }
@@ -1519,7 +1549,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             return false
         }
 
-        self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt)
+        self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
         self.clearBinding(stickyKey: stickyKey, accountID: accountID)
         return true
     }
@@ -2086,6 +2116,16 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 }
                 if self.shouldRetry(statusCode: result.response.statusCode),
                    canTryNextCandidate {
+                    if result.response.statusCode == 429, result.response.mimeType == "application/json" {
+                        // This error body would otherwise be discarded before retrying.
+                        var body = Data()
+                        do {
+                            for try await byte in result.bytes.prefix(16_384) { body.append(byte) }
+                            if let signal = self.accountProtocolSignal(in: String(decoding: body, as: UTF8.self)), signal.exhausted {
+                                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response), exhausted: true)
+                            }
+                        } catch { /* Preserve normal gateway failover on an unreadable error body. */ }
+                    }
                     self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                     continue
                 }
@@ -2255,7 +2295,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     try await self.send(Data(headers.utf8), on: connection)
                     didSendHeaders = true
                 case .accountSignal(let signal):
-                    self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt)
+                    self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                     self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                     if allowInBandFailover {
                         return .accountSignal(signal)
@@ -2284,7 +2324,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 try await self.send(Data(headers.utf8), on: connection)
                 didSendHeaders = true
             case .accountSignal(let signal):
-                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt)
+                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                 bindSticky = false
                 if allowInBandFailover {
@@ -2320,9 +2360,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
         if isEventStream {
             let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
-            let endsWithDelimiter = normalized.hasSuffix("\n\n")
+            // EOF can terminate the final error event without a trailing blank line.
             let components = normalized.components(separatedBy: "\n\n")
-            let completeComponents = endsWithDelimiter ? components : Array(components.dropLast())
+            let completeComponents = isFinal ? components : Array(components.dropLast())
 
             if completeComponents.isEmpty {
                 if isFinal || buffer.count >= previewLimit {
@@ -2334,7 +2374,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 return .needMoreData
             }
 
-            for component in completeComponents {
+            for component in completeComponents where !component.isEmpty {
                 let payload = self.ssePayload(from: component)
                 if let signal = self.accountProtocolSignal(in: payload) {
                     return .accountSignal(signal)
@@ -2498,7 +2538,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         guard trimmed.isEmpty == false else { return nil }
 
         if let json = self.jsonObject(from: trimmed),
-           let signal = self.accountProtocolSignal(in: json, rawText: trimmed) {
+           var signal = self.accountProtocolSignal(in: json, rawText: trimmed) {
+            // Only structured errors can change a login. Plain rate limits just pause routing.
+            let response = json["response"] as? [String: Any]
+            let error = (json["error"] as? [String: Any]) ?? (response?["error"] as? [String: Any]) ?? response ?? json
+            signal.exhausted = ["code", "type"].contains { key in
+                guard let value = error[key] as? String else { return false }
+                return ["usage_limit_exceeded", "usage_limit_reached", "insufficient_quota"].contains(value.lowercased())
+            }
             return signal
         }
 
@@ -2596,7 +2643,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             return true
         }
 
-        if normalizedType.contains("usage_limit") || normalizedType.contains("rate_limit") {
+        if normalizedType.contains("usage_limit") || normalizedType.contains("rate_limit") || normalizedType == "insufficient_quota" {
             return true
         }
 
@@ -3222,7 +3269,7 @@ extension OpenAIAccountGatewayService {
                     messages.compactMap(self.webSocketMessageText)
                 )
             case .accountSignal(let signal):
-                self.runtimeBlockAccount(established.account, suggestedRetryAt: signal.retryAt)
+                self.runtimeBlockAccount(established.account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: established.account.accountId)
                 continue
             }
@@ -3365,8 +3412,10 @@ extension OpenAIAccountGatewayService {
             }
         ) { response, bytes, account, stickyKey, allowInBandFailover in
             let body = try await self.readAllBytesForTesting(from: bytes)
-            if let signal = self.accountProtocolSignal(in: String(data: body, encoding: .utf8) ?? "") {
-                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt)
+            if case .accountSignal(let signal) = self.protocolPreviewDecision(
+                buffer: body, isEventStream: response.mimeType == "text/event-stream", isFinal: true
+            ) {
+                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                 if allowInBandFailover {
                     return .retryNextCandidate

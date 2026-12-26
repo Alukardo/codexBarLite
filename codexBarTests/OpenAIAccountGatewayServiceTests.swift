@@ -2291,6 +2291,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         )
 
         XCTAssertEqual(firstResponse.statusCode, 429)
+        XCTAssertTrue(service.trafficSnapshot().exhausted.isEmpty)
         XCTAssertEqual(secondResponse.statusCode, 503)
         XCTAssertEqual(
             observedQueue.sync { forwardedAuthorizations },
@@ -2455,6 +2456,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             observedQueue.sync { forwardedAuthorizations },
             ["Bearer token-alpha", "Bearer token-beta", "Bearer token-beta"]
         )
+        XCTAssertEqual(service.trafficSnapshot().exhausted, ["acct-alpha"])
         XCTAssertEqual(service.currentRoutedAccountIDForTesting(), "acct-beta")
     }
 
@@ -3791,6 +3793,75 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         for body in observed.6 {
             self.assertCompactBody(body, expectedText: "sticky compact")
         }
+    }
+
+    func testExplicitQuota429RetriesSameSessionWithHistoryAndToolOutput() async throws {
+        let service = makeService()
+        let a = primaryQuotaReserveAccount("a", used: 80)
+        let b = primaryQuotaReserveAccount("b", used: 10, active: false)
+        service.updateState(accounts: [a, b], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                            loginPolicy: .init(preferredID: "a"))
+        let body = #"{"model":"gpt-5.5","input":[{"role":"user","content":"first turn"},{"type":"function_call","call_id":"x","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"x","output":"result"},{"role":"user","content":"continue"}]}"#
+        let history = try XCTUnwrap(Self.jsonObject(Data(body.utf8))["input"] as? NSArray)
+        let queue = DispatchQueue(label: "test.pool.failover")
+        var attempts: [String] = []
+        MockURLProtocol.handler = { request in
+            let payload = try Self.gatewayTestBody(request)
+            XCTAssertEqual(payload["input"] as? NSArray, history)
+            XCTAssertEqual(request.value(forHTTPHeaderField: "session_id"), "shared")
+            let login = request.value(forHTTPHeaderField: "authorization") ?? ""
+            queue.sync { attempts.append(login) }
+            let limited = login == "Bearer token-a"
+            let response = HTTPURLResponse(url: request.url!, statusCode: limited ? 429 : 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "application/json"])!
+            return (response, Data((limited ? #"{"error":{"type":"usage_limit_reached"}}"# : "{}").utf8))
+        }
+        let result = try await postToGateway(service: service, stickyKey: "shared", body: body)
+        XCTAssertEqual(result.statusCode, 200)
+        XCTAssertEqual(queue.sync { attempts }, ["Bearer token-a", "Bearer token-b"])
+        XCTAssertEqual(service.trafficSnapshot().exhausted, ["a"])
+        XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "b")
+    }
+
+    func testPoolLoginPrefersNewThreadsAndPreservesContextWhenReservedAccountRotates() async throws {
+        let service = makeService()
+        let a = primaryQuotaReserveAccount("a", used: 80)
+        let b = primaryQuotaReserveAccount("b", used: 10, active: false)
+        func publish(_ preferred: String, _ held: Set<String> = []) {
+            var first = a, second = b
+            first.isActive = preferred == "a"
+            second.isActive = preferred == "b"
+            first.primaryUsedPercent = held.contains("a") ? 95 : 80
+            service.updateState(accounts: [first, second], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                                reserveActiveAccountQuota: true, loginPolicy: .init(preferredID: preferred, reservedIDs: held))
+        }
+        let body = #"{"model":"gpt-5.5","input":[{"role":"user","content":"first turn"},{"type":"function_call","call_id":"call-1","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"call-1","output":"result"},{"role":"user","content":"continue"}]}"#
+        let original = try Self.jsonObject(Data(body.utf8))
+        let expected = try XCTUnwrap(original["input"] as? NSArray)
+        MockURLProtocol.handler = { request in
+            let actual = try Self.gatewayTestBody(request)
+            XCTAssertEqual(actual["input"] as? NSArray, expected)
+            XCTAssertEqual(actual["model"] as? String, "gpt-5.5")
+            let thread = request.value(forHTTPHeaderField: "session_id") ?? ""
+            let login = request.value(forHTTPHeaderField: "authorization") ?? ""
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data((thread + "/" + login).utf8))
+        }
+        func check(_ thread: String, _ id: String) async throws {
+            let result = try await postToGateway(service: service, stickyKey: thread, body: body)
+            XCTAssertEqual(result.body, thread + "/Bearer token-" + id)
+        }
+        publish("a")
+        try await check("shared", "a")
+        publish("b")
+        try await check("shared", "a")
+        try await check("new", "b")
+        publish("b", ["a"])
+        try await check("shared", "b")
+        XCTAssertThrowsError(try service.routedWebSocketPayloadForTesting(Data(#"{"type":"response.create"}"#.utf8), accountID: "a"))
+        publish("a")
+        try await check("shared", "b")
+        try await check("later", "a")
     }
 
     func testAggregatePrimaryQuotaReserveDefaultsOffAndCanBeToggledWithoutRestart() async throws {

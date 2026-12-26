@@ -356,7 +356,7 @@ enum L {
     }
     static var remoteConnectionAccountTitle: String { zh ? "固定登录身份" : "Pinned login" }
     static var remoteConnectionAccountHint: String {
-        zh ? "不固定时，官方请求使用所选账号登录，自动调度使用基础账号登录，中转站保留现有登录。新增身份后需手动选择并保存才能固定。固定仅影响登录，模型请求仍按额度面板选择发送。GPT Reserve 始终使用所选官方账号。" : "Without a pin, OpenAI uses the selected or pool base account for login. Relays keep your existing login. To pin a new identity, select it and save. Requests follow Limits. GPT Reserve always uses the selected OpenAI account."
+        zh ? "不固定时，手动模式使用所选官方账号登录，中转站保留现有登录。自动调度下，新会话优先使用登录账号，已有会话沿用可用的绑定账号。额度耗尽或达到预留线时，登录随基础账号切换。新增身份需选择并保存才能固定。GPT Reserve 使用所选官方账号。" : "Without a pin, new pool sessions prefer the login account. Existing sessions keep usable bindings. The login changes at exhaustion or the reserve threshold. Manual mode uses the selected OpenAI login. Relays keep the existing login. To pin a new identity, select it and save. Requests follow Limits. GPT Reserve always uses the selected OpenAI account."
     }
     static var remoteConnectionAccountDisabled: String { zh ? "不固定 OAuth 身份" : "Do Not Pin OAuth Identity" }
     static var remoteConnectionAccountEmpty: String {

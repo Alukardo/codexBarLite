@@ -1134,6 +1134,7 @@ private final class OpenAIAccountGatewayControllerStub: OpenAIAccountGatewayCont
         accountUsageMode _: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy _: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID _: [String: OpenAIAccountGatewayConfiguredProxy]
     ) {}

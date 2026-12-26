@@ -362,7 +362,7 @@ private final class OffscreenAccountGateway: OpenAIAccountGatewayControlling {
     func stop() {}
     func updateState(accounts: [TokenAccount], quotaSortSettings: CodexBarOpenAISettings.QuotaSortSettings,
                      accountUsageMode: CodexBarOpenAIAccountUsageMode, reserveActiveAccountQuota: Bool,
-        reserveActiveAccountQuotaPercent: Int, defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
+        reserveActiveAccountQuotaPercent: Int, loginPolicy: PoolLoginPolicy, defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
                      proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]) {
         routed = accountUsageMode == .aggregateGateway ? accounts.first?.id : nil
     }

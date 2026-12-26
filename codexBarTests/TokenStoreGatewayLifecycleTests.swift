@@ -646,6 +646,40 @@ final class TokenStoreGatewayLifecycleTests: CodexBarTestCase {
         XCTAssertEqual(gateway.updatedModes, [.aggregateGateway])
     }
 
+    func testPoolLoginIgnoresTransientBlockAndFollowsConfirmedFailover() throws {
+        let gateway = OpenAIAccountGatewayControllerSpy()
+        let store = TokenStore(openAIAccountGatewayService: gateway, aggregateGatewayLeaseStore: OpenAIAggregateGatewayLeaseStoreSpy(),
+                               codexRunningProcessIDs: { [111] })
+        let a = try makeOAuthAccount(accountID: "source", email: "source@example.invalid")
+        let b = try makeOAuthAccount(accountID: "next", email: "next@example.invalid")
+        store.addOrUpdate(a)
+        store.addOrUpdate(b)
+        try store.activate(a)
+        try store.setOfficialPoolEnabled(true)
+        XCTAssertEqual(gateway.policy.preferredID, a.accountId)
+        gateway.currentRoutedAccountIDValue = b.accountId
+        gateway.traffic.blocked = [a.accountId]
+        func routed() {
+            NotificationCenter.default.post(name: .openAIAccountGatewayDidRouteAccount, object: gateway)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        routed()
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        gateway.traffic.exhausted = [a.accountId]
+        routed()
+        XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
+        XCTAssertEqual(gateway.policy.preferredID, b.accountId)
+        XCTAssertEqual(try CodexBarConfigStore().load().active.accountId, b.accountId)
+        XCTAssertEqual(store.resolvedRoute?.authAccount.id, b.accountId)
+        XCTAssertFalse(store.routeFileMismatch)
+        XCTAssertTrue(store.isOfficialPoolSelected)
+        XCTAssertEqual(store.config.openAI.switchModeSelection?.accountId, a.accountId)
+        gateway.currentRoutedAccountIDValue = a.accountId
+        gateway.traffic = GatewayTraffic()
+        routed()
+        XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
+    }
+
     func testGatewayRouteNotificationRefreshesAggregateRoutedAccount() throws {
         let gateway = OpenAIAccountGatewayControllerSpy()
         let leaseStore = OpenAIAggregateGatewayLeaseStoreSpy()
@@ -989,6 +1023,9 @@ private final class OpenAIAccountGatewayControllerSpy: OpenAIAccountGatewayContr
     var lastDefaultProxy: OpenAIAccountGatewayConfiguredProxy?
     var lastProxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy] = [:]
     var currentRoutedAccountIDValue: String?
+    var traffic = GatewayTraffic()
+    func trafficSnapshot() -> GatewayTraffic { traffic }
+    private(set) var policy = PoolLoginPolicy()
     var stickyBindings: [OpenAIAggregateStickyBindingSnapshot] = []
     private(set) var clearedStickyThreadIDs: [String] = []
 
@@ -1006,6 +1043,7 @@ private final class OpenAIAccountGatewayControllerSpy: OpenAIAccountGatewayContr
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     ) {
@@ -1014,6 +1052,7 @@ private final class OpenAIAccountGatewayControllerSpy: OpenAIAccountGatewayContr
         self.lastDefaultProxy = defaultProxy
         self.lastProxyByAccountID = proxyByAccountID
         self.updatedModes.append(accountUsageMode)
+        self.policy = loginPolicy
         self.lastReserveActiveAccountQuota = reserveActiveAccountQuota
         self.lastReserveActiveAccountQuotaPercent = reserveActiveAccountQuotaPercent
     }

@@ -650,6 +650,59 @@ final class WhamServiceTests: CodexBarTestCase {
         XCTAssertEqual(outcome, .failed(L.authValidationFailedMsg))
     }
 
+    func testPoolLoginFollowsReserveAndExhaustionAcrossReload() async throws {
+        let store = makeWhamStore()
+        let a = try makeOAuthAccount(accountID: "pool_a", email: "alpha@example.invalid")
+        let b = try makeOAuthAccount(accountID: "pool_b", email: "beta@example.invalid")
+        store.addOrUpdate(a)
+        store.addOrUpdate(b)
+        try store.activate(a)
+        try store.setOfficialPoolEnabled(true)
+        func settings(pin: String?) throws {
+            try store.saveOpenAIAccountSettings(.init(
+                accountOrder: [a.accountId, b.accountId], accountUsageMode: .aggregateGateway,
+                accountOrderingMode: .quotaSort, manualActivationBehavior: .updateConfigOnly,
+                remoteConnectionAccountID: pin, hybridTargetSelection: nil,
+                reserveActiveAccountQuota: true, reserveActiveAccountQuotaPercent: 12
+            ))
+        }
+        func refresh(_ account: TokenAccount, _ used: Double) async throws {
+            let outcome = await WhamService.shared.refreshOne(
+                account: account, store: store, usageFetcher: { _ in self.makeWhamUsageResult(primaryUsedPercent: used) },
+                resetCreditsFetcher: { _ in .init(availableCount: 0, credits: []) },
+                orgNameFetcher: { _ in nil }, profileFetcher: { _ in nil }, oauthRefresh: { _ in .skipped }
+            )
+            XCTAssertEqual(outcome, .updated)
+        }
+        try settings(pin: nil)
+        try await refresh(a, 87)
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        try await refresh(a, 88)
+        XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
+        XCTAssertEqual(store.resolvedRoute?.authAccount.id, b.accountId)
+        XCTAssertTrue(store.isOfficialPoolSelected)
+        XCTAssertFalse(store.routeFileMismatch)
+        store.load()
+        XCTAssertEqual(store.config.openAI.reservedPoolAccountIDs, [a.accountId])
+        try await refresh(b, 100)
+        XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
+        try await refresh(a, 1)
+        XCTAssertEqual(store.config.openAI.reservedPoolAccountIDs, [b.accountId])
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        try await refresh(b, 2)
+        XCTAssertTrue(store.config.openAI.reservedPoolAccountIDs.isEmpty)
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        try settings(pin: a.accountId)
+        try await refresh(a, 100)
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        try settings(pin: nil)
+        XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
+        XCTAssertTrue(store.isOfficialPoolSelected)
+        try store.setOfficialPoolEnabled(false)
+        XCTAssertEqual(store.activeAccount()?.accountId, a.accountId)
+        XCTAssertFalse(store.isOfficialPoolSelected)
+    }
+
     func testRefreshAllLimitsConcurrentAccountRefreshes() async throws {
         let store = self.makeWhamStore()
 
@@ -733,6 +786,7 @@ private final class NoopWhamGatewayController: OpenAIAccountGatewayControlling {
         accountUsageMode: CodexBarOpenAIAccountUsageMode,
         reserveActiveAccountQuota: Bool,
         reserveActiveAccountQuotaPercent: Int,
+        loginPolicy: PoolLoginPolicy,
         defaultProxy: OpenAIAccountGatewayConfiguredProxy?,
         proxyByAccountID: [String: OpenAIAccountGatewayConfiguredProxy]
     ) {}

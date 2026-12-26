@@ -120,7 +120,7 @@ class WhamService {
             }
         }
 
-        return await self.performRefresh(
+        let outcome = await self.performRefresh(
             account: account,
             store: store,
             usageFetcher: usageFetcher ?? self.fetchUsage(account:),
@@ -133,6 +133,8 @@ class WhamService {
             },
             allowUnauthorizedRecovery: true
         )
+        if outcome == .updated { await MainActor.run { store.rotatePoolLoginIfNeeded() } }
+        return outcome
     }
 
     /// 批量刷新 store 中所有账号的用量和组织名
@@ -149,7 +151,7 @@ class WhamService {
         let accounts = store.accounts
         let concurrencyLimit = min(max(1, maxConcurrentAccounts), max(accounts.count, 1))
 
-        return await withTaskGroup(of: WhamRefreshOutcome.self, returning: [WhamRefreshOutcome].self) { group in
+        let results = await withTaskGroup(of: WhamRefreshOutcome.self, returning: [WhamRefreshOutcome].self) { group in
             var nextAccountIndex = 0
 
             func enqueueNextAccount() {
@@ -195,6 +197,9 @@ class WhamService {
             }
             return outcomes
         }
+        // Wait for the whole batch so a second exhausted account is not promoted mid-refresh.
+        if results.contains(.updated) { await MainActor.run { store.rotatePoolLoginIfNeeded() } }
+        return results
     }
 
     // MARK: - Private

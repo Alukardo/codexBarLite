@@ -552,9 +552,13 @@ struct MenuBarView: View {
             if old.matchesTarget(route) {
                 Text((L.zh ? "请求目标未变 · " : "Unchanged target · ") + after)
                     .font(MenuSurface.font(size: 11, weight: .semibold))
-                Text(route.usesFixedOAuthIdentity
-                     ? (L.zh ? "已固定登录身份，旧会话可能仍使用之前的身份。" : "Login pinned. Existing sessions may still use the previous login.")
-                     : (L.zh ? "已取消固定登录身份，旧会话可能仍保留原登录。" : "Login unpinned. Existing sessions may retain their login."))
+                if old.pool, !route.usesFixedOAuthIdentity, let login = store.oauthAccount(accountID: route.authAccount.id) {
+                    Text((L.zh ? "已保存基础登录账号 · " : "Saved pool login · ") + accountIdentity(login))
+                } else {
+                    Text(route.usesFixedOAuthIdentity
+                         ? (L.zh ? "已固定登录身份，旧会话可能仍使用之前的身份。" : "Login pinned. Existing sessions may still use the previous login.")
+                         : (L.zh ? "已取消固定登录身份，旧会话可能仍保留原登录。" : "Login unpinned. Existing sessions may retain their login."))
+                }
             } else {
                 Text((L.zh ? "请求目标（重启前）· " : "Before restart · ") + before)
                     .font(MenuSurface.font(size: 11, weight: .semibold))
