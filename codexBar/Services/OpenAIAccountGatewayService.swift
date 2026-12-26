@@ -4,6 +4,7 @@ import Foundation
 import Network
 
 extension Notification.Name {
+    static let poolQuotaInterrupted = Notification.Name("codexBarLite.poolQuotaInterrupted")
     static let openAIAccountGatewayDidRouteAccount = Notification.Name(
         "lzl.codexbar.openai-gateway.did-route-account"
     )
@@ -12,6 +13,7 @@ extension Notification.Name {
 struct PoolLoginPolicy: Equatable {
     var preferredID: String?
     var reservedIDs: Set<String> = []
+    var preferHTTP = false
 }
 
 protocol OpenAIAccountGatewayControlling: AnyObject {
@@ -741,9 +743,12 @@ private struct OpenAIAccountGatewaySnapshot {
 
 enum OpenAIAccountGatewayQuotaReserveError: Error, LocalizedError, Equatable {
     case activePrimaryQuotaReserved(reservePercent: Int)
+    case accountUnavailable
 
     var errorDescription: String? {
         switch self {
+        case .accountUnavailable:
+            return "This account is no longer available. Reconnect to continue on an eligible pool account."
         case .activePrimaryQuotaReserved(let reservePercent):
             let percent = CodexBarOpenAISettings.normalizedReserveActiveAccountQuotaPercent(reservePercent)
             return "Codexbar is reserving this account's last \(percent)% of its 5-hour quota. Reconnect this task to select another available account."
@@ -755,7 +760,7 @@ enum OpenAIAccountGatewayQuotaReserveError: Error, LocalizedError, Equatable {
             "type": "error",
             "error": [
                 "type": "invalid_request_error",
-                "code": "codexbar_primary_quota_reserved",
+                "code": self == .accountUnavailable ? "codexbar_account_unavailable" : "codexbar_primary_quota_reserved",
                 "message": self.errorDescription ?? "The account's remaining 5-hour quota is reserved.",
             ],
         ]
@@ -1196,6 +1201,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
         switch (method, route) {
         case ("GET", .responses):
+            let state = snapshot()
+            if state.accountUsageMode == .aggregateGateway && state.loginPolicy.preferHTTP {
+                // 自动模式让 Codex 使用可逐轮重新选账号的 HTTP，保留用户显式开启的 WebSocket。
+                self.sendJSONResponse(on: connection, statusCode: 426,
+                                      body: #"{"error":{"message":"Use HTTP Responses for account pooling."}}"#)
+                return
+            }
             Task {
                 await self.handleResponsesWebSocketUpgrade(request: request, on: connection)
             }
@@ -1262,29 +1274,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
         let stickyKey = self.stickySessionKey(for: request.headers)
         do {
-            var established = try await self.establishUpstreamWebSocket(
-                request: request,
-                stickyKey: stickyKey
-            )
-            let previewedMessages: [URLSessionWebSocketTask.Message]
-            while true {
-                switch try await self.previewUpstreamWebSocketMessages(established.task) {
-                case .forward(let messages):
-                    previewedMessages = messages
-                    break
-                case .accountSignal(let signal):
-                    self.runtimeBlockAccount(established.account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
-                    self.clearBinding(stickyKey: stickyKey, accountID: established.account.accountId)
-                    established.task.cancel(with: .goingAway, reason: nil)
-                    established = try await self.establishUpstreamWebSocket(
-                        request: request,
-                        stickyKey: stickyKey
-                    )
-                    continue
-                }
-                break
-            }
-
+            // 上游通常要等客户端发出 response.create。先完成握手，避免两端互等首帧。
+            let established = try await self.establishUpstreamWebSocket(request: request, stickyKey: stickyKey)
             self.bind(stickyKey: stickyKey, accountID: established.account.accountId)
             let response = self.makeWebSocketHandshakeResponse(
                 for: secKey,
@@ -1296,8 +1287,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 upstreamTask: established.task,
                 to: connection,
                 stickyKey: stickyKey,
-                accountID: established.account.accountId,
-                initialMessages: previewedMessages
+                accountID: established.account.accountId
             )
             self.receiveClientWebSocketMessages(
                 on: connection,
@@ -1539,6 +1529,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         return formatter.date(from: trimmed)
     }
 
+    private func noteQuotaInterruption(_ signal: OpenAIAccountProtocolSignal, threadID: String?) {
+        guard signal.exhausted, let threadID, let uuid = UUID(uuidString: threadID),
+              snapshot().accountUsageMode == .aggregateGateway else { return }
+        NotificationCenter.default.post(name: .poolQuotaInterrupted, object: self,
+                                        userInfo: ["threadID": uuid.uuidString.lowercased(), "time": Date()])
+    }
+
     private func handleInBandAccountSignalIfNeeded(
         text: String,
         accountID: String,
@@ -1551,6 +1548,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
         self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
         self.clearBinding(stickyKey: stickyKey, accountID: accountID)
+        noteQuotaInterruption(signal, threadID: stickyKey)
         return true
     }
 
@@ -1569,6 +1567,17 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             request,
             route: route,
             onNoCandidates: {
+                let pool = self.snapshot()
+                let blocked = self.trafficSnapshot().exhausted
+                let usable = pool.accounts.filter { !$0.isSuspended && !$0.tokenExpired }
+                if route == .responses, pool.accountUsageMode == .aggregateGateway, !usable.isEmpty,
+                   usable.allSatisfy({ $0.quotaExhausted || blocked.contains($0.accountId) }) {
+                    self.noteQuotaInterruption(.init(exhausted: true, message: nil, retryAt: nil),
+                                               threadID: self.stickySessionKey(for: request, route: route))
+                    self.sendJSONResponse(on: connection, statusCode: 429,
+                        body: #"{"error":{"type":"usage_limit_reached","code":"usage_limit_exceeded","message":"All pool accounts have exhausted their quota."}}"#)
+                    return
+                }
                 self.sendJSONResponse(
                     on: connection,
                     statusCode: 503,
@@ -2223,7 +2232,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         usedStickyContextRecovery: Bool,
         allowsBinding: Bool
     ) -> Bool {
-        guard allowsBinding else { return false }
+        guard allowsBinding, (200...299).contains(response.statusCode) else { return false }
         guard usedStickyContextRecovery else { return true }
         return self.failureForHTTPStatus(response.statusCode) == nil
     }
@@ -2265,6 +2274,25 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         var didSendHeaders = false
         var didAttemptDownstreamWrite = false
 
+        // Once any output is visible never replay this turn. Parse only terminal error
+        // events, with bounded memory even for a single very large tool result.
+        var event = Data()
+        var overflow = false
+        var blank = true
+        var bindSticky = true
+        func inspectEvent() {
+            defer { event.removeAll(keepingCapacity: true); overflow = false }
+            guard bindSticky, !overflow, didSendHeaders, !event.isEmpty else { return }
+            let payload = self.ssePayload(from: String(decoding: event, as: UTF8.self))
+            guard payload.contains("response.failed") || payload.contains("\"error\""), let object = self.jsonObject(from: payload),
+                  let type = object["type"] as? String, ["response.failed", "error"].contains(type),
+                  let signal = self.accountProtocolSignal(in: payload) else { return }
+            bindSticky = false
+            self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
+            self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
+            self.noteQuotaInterruption(signal, threadID: stickyKey)
+        }
+
         var buffer = Data()
         var iterator = result.bytes.makeAsyncIterator()
         while true {
@@ -2281,6 +2309,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
 
             guard let byte = nextByte else { break }
+            if isEventStream && bindSticky {
+                if event.count < 65536 { event.append(byte) } else { overflow = true }
+                if byte == 10 {
+                    if blank { inspectEvent() }
+                    blank = true
+                } else if byte != 13 { blank = false }
+            }
             buffer.append(byte)
             if didSendHeaders == false {
                 switch self.protocolPreviewDecision(
@@ -2300,6 +2335,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     if allowInBandFailover {
                         return .accountSignal(signal)
                     }
+                    bindSticky = false
+                    noteQuotaInterruption(signal, threadID: stickyKey)
                     didAttemptDownstreamWrite = true
                     try await self.send(Data(headers.utf8), on: connection)
                     didSendHeaders = true
@@ -2312,7 +2349,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
         }
 
-        var bindSticky = true
+        if isEventStream { inspectEvent() }
         if didSendHeaders == false {
             switch self.protocolPreviewDecision(
                 buffer: buffer,
@@ -2326,10 +2363,11 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             case .accountSignal(let signal):
                 self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
-                bindSticky = false
                 if allowInBandFailover {
                     return .accountSignal(signal)
                 }
+                bindSticky = false
+                noteQuotaInterruption(signal, threadID: stickyKey)
                 didAttemptDownstreamWrite = true
                 try await self.send(Data(headers.utf8), on: connection)
                 didSendHeaders = true
@@ -2511,34 +2549,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         return .forward(buffered)
     }
 
-    private func previewUpstreamWebSocketMessages(
-        _ task: URLSessionWebSocketTask,
-        previewLimitBytes: Int = 64 * 1024,
-        previewLimitMessages: Int = 16
-    ) async throws -> OpenAIAccountGatewayWebSocketPreviewDecision {
-        var buffered: [URLSessionWebSocketTask.Message] = []
-        var bufferedBytes = 0
-
-        while true {
-            let message = try await task.receive()
-            if let decision = self.webSocketPreviewDecision(
-                afterAppending: message,
-                buffered: &buffered,
-                bufferedBytes: &bufferedBytes,
-                previewLimitBytes: previewLimitBytes,
-                previewLimitMessages: previewLimitMessages
-            ) {
-                return decision
-            }
-        }
-    }
-
     private func accountProtocolSignal(in payload: String) -> OpenAIAccountProtocolSignal? {
         let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
         guard trimmed.isEmpty == false else { return nil }
 
-        if let json = self.jsonObject(from: trimmed),
-           var signal = self.accountProtocolSignal(in: json, rawText: trimmed) {
+        if let json = self.jsonObject(from: trimmed) {
+            if let type = json["type"] as? String, type.hasPrefix("response."), type != "response.failed",
+               json["error"] == nil { return nil }
+            guard var signal = self.accountProtocolSignal(in: json, rawText: trimmed) else { return nil }
             // Only structured errors can change a login. Plain rate limits just pause routing.
             let response = json["response"] as? [String: Any]
             let error = (json["error"] as? [String: Any]) ?? (response?["error"] as? [String: Any]) ?? response ?? json
@@ -2563,7 +2581,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         in object: [String: Any],
         rawText: String
     ) -> OpenAIAccountProtocolSignal? {
-        if let signal = self.makeProtocolSignal(
+        if object["error"] == nil, object["response"] == nil, let signal = self.makeProtocolSignal(
             code: object["code"] as? String,
             errorType: object["type"] as? String,
             message: object["message"] as? String,
@@ -2585,7 +2603,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         }
 
         if let response = object["response"] as? [String: Any] {
-            if let signal = self.makeProtocolSignal(
+            if response["error"] == nil, let signal = self.makeProtocolSignal(
                 code: response["code"] as? String,
                 errorType: response["type"] as? String ?? object["type"] as? String,
                 message: response["message"] as? String,
@@ -2912,6 +2930,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 reservePercent: snapshot.reserveActiveAccountQuotaPercent
             )
         }
+        guard candidates(for: snapshot, stickyKey: nil).contains(where: { $0.accountId == accountID }) else {
+            throw OpenAIAccountGatewayQuotaReserveError.accountUnavailable
+        }
         return payload
     }
 
@@ -2931,6 +2952,10 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         } catch let error as OpenAIAccountGatewayQuotaReserveError {
             // 只拒绝本次新请求；保留上游连接，让已经发出的响应与取消控制消息继续完成。
             try await self.send(self.makeWebSocketFrame(opcode: 0x1, payload: error.eventData), on: clientConnection)
+            if error == .accountUnavailable {
+                try await self.send(self.makeWebSocketFrame(opcode: 0x8, payload: self.makeWebSocketClosePayload(code: 1012)), on: clientConnection)
+                upstreamTask.cancel(with: .goingAway, reason: nil)
+            }
             return
         }
         let payload = routed
@@ -2966,22 +2991,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         upstreamTask: URLSessionWebSocketTask,
         to connection: NWConnection,
         stickyKey: String?,
-        accountID: String,
-        initialMessages: [URLSessionWebSocketTask.Message] = []
+        accountID: String
     ) {
         Task { [weak self] in
             guard let self else { return }
             self.trackTraffic(accountID, delta: 1)
             defer { self.trackTraffic(accountID, delta: -1) }
             do {
-                for message in initialMessages {
-                    try await self.forwardUpstreamWebSocketMessage(
-                        message,
-                        to: connection,
-                        stickyKey: stickyKey,
-                        accountID: accountID
-                    )
-                }
                 while true {
                     let message = try await upstreamTask.receive()
                     try await self.forwardUpstreamWebSocketMessage(

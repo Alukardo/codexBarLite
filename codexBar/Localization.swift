@@ -324,23 +324,23 @@ enum L {
             ? "如果代理无法完成 WebSocket 握手，可强制关闭 WebSocket，让 Codex 使用 HTTP Streaming。"
             : "If your proxy cannot complete the WebSocket handshake, turn WebSocket off to use HTTP streaming."
     }
-    static var webSocketSupportAutomatic: String { zh ? "跟随 Codex 默认" : "Use Codex Default" }
+    static var webSocketSupportAutomatic: String { zh ? "自动选择" : "Automatic" }
     static var webSocketSupportAutomaticDetail: String {
         zh
-            ? "OpenAI 使用 Codex 内置连接方式；其他服务沿用自身默认值。"
-            : "OpenAI uses Codex's built-in transport; other providers keep their defaults."
+            ? "官方自动调度优先使用 HTTP 流式传输，方便逐轮切换账号。其他模式沿用默认值。"
+            : "The OpenAI pool prefers HTTP streaming to route each turn. Other modes keep their defaults."
     }
     static var webSocketSupportEnabled: String { zh ? "启用 WebSocket" : "Enable WebSocket" }
     static var webSocketSupportEnabledDetail: String {
         zh
-            ? "为支持该传输的第三方 Responses 服务启用；OpenAI 保持内置连接方式。"
-            : "Enable it for custom Responses providers that support it; OpenAI keeps its built-in transport."
+            ? "允许使用 WebSocket。切换账号后，原连接可能需要重连。"
+            : "Allow WebSocket. Existing connections may need to reconnect after an account change."
     }
     static var webSocketSupportDisabled: String { zh ? "关闭 WebSocket" : "Turn Off WebSocket" }
     static var webSocketSupportDisabledDetail: String {
         zh
-            ? "OpenAI 直连和第三方服务改用 HTTP Streaming；本地聚合网关保持原连接方式。"
-            : "Direct OpenAI and custom providers use HTTP streaming; the local aggregate gateway keeps its transport."
+            ? "官方账号与支持的第三方服务使用 HTTP 流式传输。"
+            : "Use HTTP streaming for OpenAI and supported custom providers."
     }
     static var accountUsageModeAggregate: String { zh ? "聚合网关" : "Aggregate Gateway" }
     static var accountUsageModeAggregateShort: String { zh ? "聚合" : "Aggregate" }

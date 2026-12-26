@@ -1690,7 +1690,8 @@ final class TokenStore: ObservableObject {
             loginPolicy: PoolLoginPolicy(
                 preferredID: isOfficialPoolSelected && config.openAI.remoteConnectionAccountID == nil &&
                     route?.routesOpenAITargetThroughGateway == true ? route?.authAccount.id : nil,
-                reservedIDs: config.openAI.reservedPoolAccountIDs
+                reservedIDs: config.openAI.reservedPoolAccountIDs,
+                preferHTTP: isOfficialPoolSelected && config.openAI.webSocketSupportOverride != .enabled
             ),
             defaultProxy: self.openAIAggregateGatewayDefaultProxy(),
             proxyByAccountID: self.openAIAggregateGatewayProxyByAccountID()

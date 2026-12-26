@@ -340,6 +340,7 @@ struct SettingsContentCard: ViewModifier {
 }
 
 private struct SettingsAccountsPage: View {
+    @ObservedObject private var continuation = PoolContinuation.shared
     @AppStorage(DesktopRouteSnapshot.reminderKey) private var remindAfterSwitch = true
     @ObservedObject var store: TokenStore
     @ObservedObject var coordinator: SettingsWindowCoordinator
@@ -384,6 +385,18 @@ private struct SettingsAccountsPage: View {
             VStack(alignment: .leading, spacing: 12) {
                 Text(L.zh ? "官方自动调度策略" : "OpenAI pool settings")
                     .font(.system(size: 13, weight: .semibold))
+                VStack(alignment: .leading, spacing: 5) {
+                    Toggle(L.zh ? "额度恢复后继续原线程" : "Continue the original thread when quota returns",
+                           isOn: Binding(get: { continuation.enabled }, set: { continuation.configure($0) }))
+                    Text(L.zh ? "立即生效。仅限官方自动调度。开启后，桌面线程因额度耗尽中断且有可用账号时，自动向原线程发送一条继续消息。关闭会取消等待，已入队的消息请在原线程处理。"
+                              : "Applies immediately to the OpenAI pool. Queue one continuation in a quota-interrupted desktop thread when an account is available. Turning off cancels pending checks, not queued messages.")
+                    if continuation.waiting > 0 {
+                        Text((L.zh ? "等待核对或恢复的线程数 " : "Threads waiting for verification or recovery ") + String(continuation.waiting))
+                    }
+                    if let detail = continuation.detail { Text(detail) }
+                }
+                .font(.system(size: 11)).foregroundStyle(SettingsPalette.muted)
+                .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(L.reserveActiveAccountQuotaTitle, isOn: Binding(
                         get: { self.coordinator.draft.reserveActiveAccountQuota },

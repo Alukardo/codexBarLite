@@ -4,6 +4,124 @@ import Network
 import XCTest
 
 final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
+    func testEstablishedSocketRejectsBlockedAndExhaustedAccount() throws {
+        let service = makeService()
+        var a = primaryQuotaReserveAccount("a",used: 10)
+        let b = primaryQuotaReserveAccount("b",used: 10,active: false)
+        let request = Data(#"{"type":"response.create","input":[]}"#.utf8)
+        service.updateState(accounts:[a,b],quotaSortSettings:.init(),accountUsageMode:.aggregateGateway)
+        XCTAssertTrue(service.noteInBandAccountSignalForTesting(#"{"type":"error","code":"usage_limit_exceeded"}"#,accountID:"a",stickyKey:"shared"))
+        XCTAssertFalse(service.noteInBandAccountSignalForTesting(
+            #"{"type":"response.output_text.delta","delta":"You have hit your usage limit"}"#, accountID: "b", stickyKey: "other"))
+        let blocked = service.trafficSnapshot().blocked.contains("a")
+        XCTAssertTrue(blocked)
+        XCTAssertThrowsError(try service.routedWebSocketPayloadForTesting(request, accountID:"a"))
+        a.primaryUsedPercent = 100
+        service.updateState(accounts:[a,b],quotaSortSettings:.init(),accountUsageMode:.aggregateGateway)
+        XCTAssertThrowsError(try service.routedWebSocketPayloadForTesting(request, accountID:"a"))
+    }
+
+    @MainActor
+    func testPoolContinuityWithRealLoopbackAndLateFailure() async throws {
+        let upstreamServer = try ScriptedLocalHTTPResponseServer { request in
+            let who = request.headers["chatgpt-account-id"] ?? "?"
+            let body = String(decoding: request.body, as: UTF8.self)
+            if body.contains("stop-"+who) {
+                let wait = 60
+                let failure = "{\"error\":{\"code\":\"usage_limit_exceeded\",\"retry_after\":\(wait)}}"
+                return .respond(statusCode: 429, contentType: "application/json", body: Data(failure.utf8))
+            }
+            if body.contains("late-error") {
+                return .respond(statusCode: 200, contentType: "text/event-stream", body: Data("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\ndata: {\"type\":\"response.failed\",\"response\":{\"error\":{\"code\":\"usage_limit_exceeded\"}}}\n\n".utf8))
+            }
+            return .respond(statusCode: 200, contentType: "text/event-stream", body: Data("data: ok-\(who)\n\n".utf8))
+        }
+        defer { upstreamServer.stop() }
+        let port = UInt16(48_000 + ProcessInfo.processInfo.processIdentifier % 1000)
+        let service = OpenAIAccountGatewayService(runtimeConfiguration: .init(
+            host:"127.0.0.1", port:port, upstreamResponsesURL:upstreamServer.url(path:"/v1/responses"),
+            upstreamResponsesCompactURL:upstreamServer.url(path:"/v1/responses/compact"),
+            upstreamImagesGenerationsURL:upstreamServer.url(path:"/v1/images/generations"),
+            upstreamImagesEditsURL:upstreamServer.url(path:"/v1/images/edits")))
+        defer { service.stop() }
+        let store = TokenStore(openAIAccountGatewayService:service,codexRunningProcessIDs:{[123]},loadServiceTierCatalog:{nil})
+        var owners = [String:String]()
+        for id in ["A","B","C"] {
+            var a = try makeOAuthAccount(accountID:id,email:id+"@example.invalid")
+            a.idToken = try makeJWT(payload:["https://api.openai.com/auth":["chatgpt_user_id":"u"+id]])
+            a.primaryUsedPercent = id == "C" ? 88 : 1
+            a.lastChecked = Date()
+            store.addOrUpdate(a)
+            let data = try JSONSerialization.data(withJSONObject:["tokens":["account_id":id,"id_token":a.idToken]])
+            owners[id] = try XCTUnwrap(CodexDesktopOwnerHash.compute(fromAuthJSONData:data))
+        }
+        try store.activate(XCTUnwrap(store.oauthAccount(accountID:"A")))
+        try store.setOfficialPoolEnabled(true)
+        let key = "electron-owner-value:selected-project:"
+        let roots = "electron-owner-value:active-workspace-roots:"
+        let hints = "electron-owner-value:thread-workspace-root-hints:"
+        let state: [String:Any] = [key+owners["A"]!:"project-A",roots+owners["A"]!:["/repo/A"],
+                                    hints+owners["A"]!:["shared":"/repo/A"],
+                                    "electron-owner-value:thread-writable-roots:"+owners["A"]!:["shared":["/repo/A"]],
+                                    key+owners["B"]!:"project-B",roots+owners["B"]!:["/repo/B"]]
+        try CodexPaths.writeSecureFile(JSONSerialization.data(withJSONObject:state),to:CodexPaths.desktopGlobalStateJSONURL)
+        let file = CodexPaths.codexRoot.appendingPathComponent("sessions/shared.jsonl")
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        try Data("history-seed".utf8).write(to:file)
+        for _ in 0..<100 where !service.isRouteListenerReady { try await Task.sleep(nanoseconds:20_000_000) }
+        XCTAssertTrue(service.isRouteListenerReady)
+        var upgrade = URLRequest(url: URL(string:"http://127.0.0.1:\(port)/v1/responses")!)
+        upgrade.setValue("websocket", forHTTPHeaderField:"Upgrade")
+        let (_, upgradeResponse) = try await URLSession.shared.data(for: upgrade)
+        XCTAssertEqual((upgradeResponse as? HTTPURLResponse)?.statusCode, 426)
+        var history = [["role":"user","content":"origin"],["type":"function_call","call_id":"tool1","name":"build","arguments":"{}"],["type":"function_call_output","call_id":"tool1","output":"artifact"]]
+        func post(_ marker:String) async throws -> Int {
+            let payload: [String:Any] = ["model":"gpt-5.5","instructions":marker,"input":history]
+            let data = try JSONSerialization.data(withJSONObject:payload)
+            let before = upstreamServer.requests.count
+            let result = try await postToRunningGateway(port:port,stickyKey:"shared",body:String(decoding:data,as:UTF8.self))
+            let attempts = upstreamServer.requests.dropFirst(before)
+            for req in attempts {
+                XCTAssertEqual(req.headers["session_id"],"shared")
+                let sent = try Self.jsonObject(req.body)
+                XCTAssertTrue((sent["input"] as? [[String:String]]) == history)
+            }
+            if marker != "normal" {
+                try await Task.sleep(nanoseconds:100_000_000)
+                if marker == "late-error" {
+                    XCTAssertTrue(result.body.contains("partial"))
+                    XCTAssertTrue(result.body.contains("response.failed"))
+                    XCTAssertEqual(attempts.count, 1)
+                }
+            }
+            return result.statusCode
+        }
+        for i in 1...120 {
+            history.append(["role":"user","content":"turn-\(i)"])
+            let status = try await post(i == 41 ? "late-error" : i == 81 ? "stop-B" : "normal")
+            XCTAssertEqual(status,200)
+            if i == 41 {
+                XCTAssertTrue(service.trafficSnapshot().exhausted.contains("A"))
+                XCTAssertFalse(service.stickyBindingsSnapshot().contains { $0.accountID == "A" })
+            }
+            history.append(["role":"assistant","content":"reply-\(i)"])
+        }
+        XCTAssertEqual(store.activeAccount()?.accountId,"C")
+        let saved = try Self.jsonObject(Data(contentsOf:CodexPaths.desktopGlobalStateJSONURL))
+        for id in ["A","B","C"] {
+            let owner = try XCTUnwrap(owners[id])
+            if id != "A" { XCTAssertNil(saved["electron-owner-value:thread-writable-roots:" + owner]) }
+            XCTAssertEqual(saved[key+owner] as? String, "project-A")
+            XCTAssertEqual(saved[roots+owner] as? [String], ["/repo/A"])
+            XCTAssertEqual((saved[hints+owner] as? [String:String])?["shared"], "/repo/A")
+        }
+        XCTAssertEqual(try Data(contentsOf:file),Data("history-seed".utf8))
+        let last = try await post("stop-C")
+        XCTAssertEqual(last,429)
+        let empty = try await post("pool-empty")
+        XCTAssertEqual(empty,429)
+    }
+
     func testDefaultServiceUsesDedicatedUpstreamSessionConfiguration() {
         let service = OpenAIAccountGatewayService()
 

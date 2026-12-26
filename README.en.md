@@ -6,7 +6,9 @@ Use + for an OpenAI account or a compatible provider. Multiple providers, keys, 
 
 With an unpinned login, new sessions prefer the pool login. Existing sessions keep a usable binding. When the base account reaches its five-hour reserve or runs out of quota, the login moves to an eligible account. Reserved quota remains protected until recovery. Pinning keeps the login stable. The gateway preserves client-supplied history, tool results and session IDs. Account-specific server state may be unavailable after a switch.
 
-Quit the full version before installing Lite. The two builds share an app identity, account storage and one `~/.codex`. Reinstall Build 86 to return to cross-tool monitoring, cost history, exports, device sync and automatic continuation. Lite leaves existing monitoring files in place.
+Optional desktop continuation is off by default under Accounts and routing. Only verified quota failures seen by the pool and the original desktop thread qualify. The app checks the latest turn, queue, tool status, project, folder and permissions before asking the original thread to continue. It waits up to seven days. Turning it off cancels waiting checks. Check queued messages in the original thread. Uncertain submissions are never retried automatically. Automatic pool transport prefers HTTP streaming. Explicit WebSocket connections may need to reconnect.
+
+Quit the full version before installing Lite. The two builds share an app identity, account storage and one `~/.codex`. Reinstall Build 86 to return to cross-tool monitoring, cost history, exports and device sync. Lite leaves existing monitoring files in place.
 
 Open codexbar.xcodeproj in Xcode to build. Local package for Apple Silicon, macOS 13 or later, ad-hoc signed without notarization.
 

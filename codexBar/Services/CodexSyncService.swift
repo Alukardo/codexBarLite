@@ -47,7 +47,7 @@ struct CodexSyncService: CodexSynchronizing {
     private let removeFileIfPresent: (URL) throws -> Void
     private let loadServiceTierCatalog: () -> CodexServiceTierCatalog?
     private let webSocketSupportDirective: (CodexBarConfig, ResolvedCodexRoute) -> CodexWebSocketSupportDirective
-    private let syncDesktopStateForAccountSwitch: (Data?, Data) throws -> Void
+    private let syncDesktopStateForAccountSwitch: (Data?, Data, Bool) throws -> Void
     private static let remoteConnectionProviderName = "CodexbarRemote"
     private static let managedProviderPrefix = "codexbar."
     private static let openAIBackendBaseURL = "https://chatgpt.com/backend-api/codex"
@@ -117,10 +117,9 @@ struct CodexSyncService: CodexSynchronizing {
         webSocketSupportDirective: @escaping (CodexBarConfig, ResolvedCodexRoute) -> CodexWebSocketSupportDirective = { config, route in
             CodexWebSocketSupportCoordinator.live.directive(for: config, route: route)
         },
-        syncDesktopStateForAccountSwitch: @escaping (Data?, Data) throws -> Void = { previousAuthData, newAuthData in
+        syncDesktopStateForAccountSwitch: @escaping (Data?, Data, Bool) throws -> Void = { previous, next, followPool in
             try CodexDesktopStateContinuityService.live.syncProjectsForAccountSwitch(
-                previousAuthData: previousAuthData,
-                newAuthData: newAuthData
+                previousAuthData: previous, newAuthData: next, followPool: followPool
             )
         }
     ) {
@@ -187,20 +186,21 @@ struct CodexSyncService: CodexSynchronizing {
             guard self.readData(CodexPaths.configTomlURL) == tomlData else {
                 throw CocoaError(.fileReadCorruptFile)
             }
+            if let authData {
+                let followPool = route.mode == .aggregateGateway && route.routesOpenAITargetThroughGateway && !route.usesFixedOAuthIdentity
+                do {
+                    try self.syncDesktopStateForAccountSwitch(previousAuthData, authData, followPool)
+                } catch {
+                    if followPool { throw error }
+                    NSLog("codexbar 同步桌面端项目状态失败（非致命）：%@", error.localizedDescription)
+                }
+            }
         } catch {
             if authData != nil {
                 try? self.restoreSnapshot(previousAuthData, at: CodexPaths.authURL)
             }
             try? self.restoreSnapshot(previousTomlData, at: CodexPaths.configTomlURL)
             throw error
-        }
-
-        if let authData {
-            do {
-                try self.syncDesktopStateForAccountSwitch(previousAuthData, authData)
-            } catch {
-                NSLog("codexbar 同步桌面端项目状态失败（非致命）：%@", error.localizedDescription)
-            }
         }
     }
 

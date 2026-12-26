@@ -162,6 +162,7 @@ final class AppLifecycleObserver: NSObject, NSApplicationDelegate {
                 "lsuiElement": Bundle.main.object(forInfoDictionaryKey: "LSUIElement") as Any,
             ]
         )
+        PoolContinuation.shared.start()
         self.runtimeController.start()
     }
 
@@ -180,6 +181,7 @@ final class AppLifecycleObserver: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        PoolContinuation.shared.stop()
         self.runtimeController.stop()
         AppLifecycleDiagnostics.shared.markTermination(reason: "applicationWillTerminate")
     }

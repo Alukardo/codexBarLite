@@ -1237,7 +1237,7 @@ final class CodexSyncServiceTests: CodexBarTestCase {
         let db = Data("original-state".utf8)
         try CodexPaths.writeSecureFile(db, to: CodexPaths.stateSQLiteURL)
         let service = CodexSyncService(
-            syncDesktopStateForAccountSwitch: { _, _ in
+            syncDesktopStateForAccountSwitch: { _, _, _ in
                 continuityCalls += 1
                 throw SyncFailure.configWriteFailed
             }

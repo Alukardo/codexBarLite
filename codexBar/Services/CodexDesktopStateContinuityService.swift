@@ -151,7 +151,7 @@ struct CodexDesktopStateContinuityService {
     }
 
     /// 在切换账号时同步桌面端项目与工作区状态，防止 Gate 回退或新 owner 隔离导致项目消失。
-    func syncProjectsForAccountSwitch(previousAuthData: Data?, newAuthData: Data) throws {
+    func syncProjectsForAccountSwitch(previousAuthData: Data?, newAuthData: Data, followPool: Bool = false) throws {
         let jsonURL = self.globalStateJSONURLProvider()
         let jsonBackupURL = self.globalStateJSONBackupURLProvider()
         let sqliteURL = self.globalStateSQLiteURLProvider()
@@ -201,11 +201,14 @@ struct CodexDesktopStateContinuityService {
                sqliteRendererContentOwner: sqliteRendererContentOwner,
                stateJSON: stateJSON
            ) {
-            self.inheritOwnerState(
-                from: sourceOwnerHash,
-                to: targetOwnerHash,
-                in: &stateJSON
-            )
+            // 只在明确的自动调度身份交接中延续当前项目，不把推测出的 owner 当作来源。
+            let previousOwner = previousAuthData.flatMap { CodexDesktopOwnerHash.compute(fromAuthJSONData: $0) }
+            if !followPool || previousOwner == sourceOwnerHash {
+                if followPool {
+                    Self.followActiveProject(from: sourceOwnerHash, to: targetOwnerHash, state: &stateJSON)
+                }
+                self.inheritOwnerState(from: sourceOwnerHash, to: targetOwnerHash, followPool: followPool, in: &stateJSON)
+            }
         }
 
         let jsonChanged: Bool
@@ -228,11 +231,19 @@ struct CodexDesktopStateContinuityService {
         }
 
         if sqliteExists, let targetOwnerHash {
-            try self.syncTargetOwnerRowsToExistingSQLite(
-                at: sqliteURL,
-                targetOwnerHash: targetOwnerHash,
-                stateJSON: stateJSON
-            )
+            do {
+                try self.syncTargetOwnerRowsToExistingSQLite(
+                    at: sqliteURL, targetOwnerHash: targetOwnerHash, stateJSON: stateJSON
+                )
+            } catch {
+                if followPool, jsonChanged,
+                   let current = try? JSONSerialization.jsonObject(with: Data(contentsOf: jsonURL)) as? [String: Any],
+                   NSDictionary(dictionary: current).isEqual(to: stateJSON) {
+                    if jsonExists { try self.writeSecureFile(Data(contentsOf: jsonBackupURL), jsonURL) }
+                    else { try self.fileManager.removeItem(at: jsonURL) }
+                }
+                throw error
+            }
         }
     }
 
@@ -418,12 +429,29 @@ struct CodexDesktopStateContinuityService {
         return bestOwner
     }
 
+    private static func followActiveProject(from source: String, to target: String, state: inout [String: Any]) {
+        let rootKey = ownerValuePrefix + "active-workspace-roots:"
+        let projectKey = ownerValuePrefix + "selected-project:"
+        guard let roots = state[rootKey + source] as? [String], !roots.isEmpty,
+              roots.allSatisfy({ $0.hasPrefix("/") }),
+              let project = state[projectKey + source] as? String, !project.isEmpty else { return }
+        // Keep unrelated workspace roots in the saved list, never merge write permissions here.
+        let saved = ownerValuePrefix + "electron-saved-workspace-roots:" + target
+        let previous = state[rootKey + target] as? [String] ?? []
+        state[saved] = unionStringArray(existing: state[saved] as? [String] ?? [], appending: previous + roots)
+        state[rootKey + target] = roots
+        state[projectKey + target] = project
+    }
+
     private func inheritOwnerState(
         from sourceOwnerHash: String,
         to targetOwnerHash: String,
+        followPool: Bool,
         in stateJSON: inout [String: Any]
     ) {
         for workspaceKey in Self.ownerWorkspaceKeys {
+            // 自动轮换只迁移导航信息，不跨身份复制授权。
+            if followPool && ["project-writable-roots", "thread-writable-roots"].contains(workspaceKey) { continue }
             let sourceKey = "\(Self.ownerValuePrefix)\(workspaceKey):\(sourceOwnerHash)"
             let targetKey = "\(Self.ownerValuePrefix)\(workspaceKey):\(targetOwnerHash)"
             guard let sourceValue = stateJSON[sourceKey] else { continue }
