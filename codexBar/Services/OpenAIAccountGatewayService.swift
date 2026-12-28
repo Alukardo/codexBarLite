@@ -4,6 +4,7 @@ import Foundation
 import Network
 
 extension Notification.Name {
+    static let gatewayActivityChanged = Notification.Name("codexBarLite.gatewayActivityChanged")
     static let poolQuotaInterrupted = Notification.Name("codexBarLite.poolQuotaInterrupted")
     static let openAIAccountGatewayDidRouteAccount = Notification.Name(
         "lzl.codexbar.openai-gateway.did-route-account"
@@ -43,6 +44,7 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
         let time: Date
     }
     var lastRequest: Request?
+    var indicatorDeadlines: [String: ContinuousClock.Instant] = [:]
     var active: Set<String> = []
     var blocked: Set<String> = []
     var exhausted: Set<String> = []
@@ -1018,8 +1020,30 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     private var pendingSockets: [ObjectIdentifier: (account: String, count: Int)] = [:]
     private var recentFailures: [String: (Int, Date)] = [:]
 
+    private var indicatorDeadlines: [String: ContinuousClock.Instant] = [:]
+
+    // HTTP 和 WebSocket 共用同一份在途状态。仅在账号开始或结束忙碌时通知菜单。
+    private func updateActivity(_ id: String, _ change: () -> Void) {
+        let changed = stateQueue.sync {
+            func busy() -> Bool {
+                trafficCounts[id] != nil || pendingSockets.values.contains { $0.account == id }
+            }
+            let wasBusy = busy()
+            change()
+            guard wasBusy != busy() else { return false }
+            if wasBusy {
+                indicatorDeadlines[id] = ContinuousClock.now.advanced(by: .seconds(1))
+            } else {
+                // 新请求切入时清除旧的余亮，仍在处理请求的账号由在途计数保留。
+                indicatorDeadlines.removeAll(keepingCapacity: true)
+            }
+            return true
+        }
+        if changed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
+    }
+
     private func trackTraffic(_ id: String, delta: Int) {
-        stateQueue.sync {
+        updateActivity(id) {
             let count = (self.trafficCounts[id] ?? 0) + delta
             self.trafficCounts[id] = count > 0 ? count : nil
         }
@@ -1038,7 +1062,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
             let exhausted = blocked.filter { self.runtimeBlockedAccounts[$0]?.exhausted == true }
-            return GatewayTraffic(lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
+            return GatewayTraffic(lastRequest: self.lastRequest, indicatorDeadlines: self.indicatorDeadlines, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
     }
 
@@ -1125,6 +1149,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 self.ready = false
                 self.historyProofs.removeAll()
                 self.lastRequest = nil
+                self.indicatorDeadlines.removeAll()
             }
         }
     }
@@ -1576,6 +1601,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
             self.pruneRuntimeBlockedAccountsLocked()
         }
+        NotificationCenter.default.post(name: .gatewayActivityChanged, object: self)
     }
 
     private func resolvedRuntimeBlockRetryAt(
@@ -3063,7 +3089,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         }
         self.observeRequestedModel(object)
         if let socket {
-            stateQueue.sync { pendingSockets[socket, default: (accountID, 0)].count += 1 }
+            updateActivity(accountID) { pendingSockets[socket, default: (accountID, 0)].count += 1 }
         }
         return payload
     }
@@ -3129,7 +3155,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         Task { [weak self] in
             guard let self else { return }
             let socket = ObjectIdentifier(upstreamTask)
-            defer { self.stateQueue.sync { self.pendingSockets[socket] = nil } }
+            defer { self.updateActivity(accountID) { self.pendingSockets[socket] = nil } }
             do {
                 while true {
                     let message = try await upstreamTask.receive()
@@ -3137,7 +3163,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                        text.contains("response.completed") || text.contains("response.failed") || text.contains("response.incomplete") || text.contains("response.cancelled") || text.contains(#""error""#),
                        let type = self.jsonObject(from: text)?["type"] as? String,
                        ["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].contains(type) {
-                        self.stateQueue.sync {
+                        self.updateActivity(accountID) {
                             guard let pending = self.pendingSockets[socket] else { return }
                             self.pendingSockets[socket] = pending.count > 1 ? (accountID, pending.count - 1) : nil
                         }

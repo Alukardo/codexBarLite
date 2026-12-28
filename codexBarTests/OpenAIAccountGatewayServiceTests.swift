@@ -83,6 +83,9 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         upgrade.setValue("websocket", forHTTPHeaderField:"Upgrade")
         let (_, upgradeResponse) = try await URLSession.shared.data(for: upgrade)
         XCTAssertEqual((upgradeResponse as? HTTPURLResponse)?.statusCode, 426)
+        let indicator = GatewayTrafficIndicator()
+        indicator.start(store)
+        defer { indicator.stop() }
         var history = [["role":"user","content":"origin"],["type":"function_call","call_id":"tool1","name":"build","arguments":"{}"],["type":"function_call_output","call_id":"tool1","output":"artifact"]]
         func post(_ marker:String) async throws -> Int {
             var payload: [String:Any] = ["model":"gpt-5.5","instructions":marker,"input":history]
@@ -100,7 +103,13 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             }
             if marker != "normal" {
                 try await Task.sleep(nanoseconds:100_000_000)
+                if marker == "history-seed-turn" {
+                    XCTAssertEqual(indicator.traffic.active, ["A"])
+                    XCTAssertTrue(service.trafficSnapshot().active.isEmpty)
+                }
+                if marker == "stop-B" { XCTAssertEqual(indicator.traffic.active, ["C"]) }
                 if marker == "late-error" {
+                    XCTAssertFalse(indicator.traffic.active.contains("A"))
                     XCTAssertTrue(result.body.contains("partial"))
                     XCTAssertTrue(result.body.contains("response.failed"))
                     XCTAssertEqual(attempts.count, 1)

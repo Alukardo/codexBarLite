@@ -150,6 +150,52 @@ private struct ViewReferenceReader: NSViewRepresentable {
 }
 
 
+@MainActor
+final class GatewayTrafficIndicator: ObservableObject {
+    @Published private(set) var traffic = GatewayTraffic()
+    private var subscription: AnyCancellable?
+    private var expiry: Task<Void, Never>?
+
+    func start(_ store: TokenStore) {
+        stop()
+        subscription = store.gatewayActivityChanges
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak store] in
+                if let store { self?.refresh(store) }
+            }
+        refresh(store)
+    }
+
+    func stop() {
+        subscription = nil
+        expiry?.cancel()
+        expiry = nil
+    }
+
+    func refresh(_ store: TokenStore) {
+        guard subscription != nil else { return }
+        expiry?.cancel()
+        expiry = nil
+        var display = store.gatewayTraffic
+        // 只延长界面显示，不影响调度。并发结束的短请求分别保留至各自的截止时间。
+        let now = ContinuousClock.now
+        var next: ContinuousClock.Instant?
+        for (id, deadline) in display.indicatorDeadlines where deadline > now {
+            guard !display.blocked.contains(id), display.failures[id] == nil else { continue }
+            display.active.insert(id)
+            next = min(next ?? deadline, deadline)
+        }
+        if let next {
+            expiry = Task { [weak self, weak store] in
+                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
+                guard !Task.isCancelled, let store else { return }
+                self?.refresh(store)
+            }
+        }
+        if traffic != display { traffic = display }
+    }
+}
+
 struct MenuBarView: View {
     @EnvironmentObject var store: TokenStore
     @EnvironmentObject var oauth: OAuthManager
@@ -183,7 +229,8 @@ struct MenuBarView: View {
     @State private var pendingCopiedOpenAIAccountGroupEmailHide: DispatchWorkItem?
     @State private var resetCreditsAnchorView: NSView?
     @State private var isProvidersExpanded = true
-    @State private var gatewayTraffic = GatewayTraffic()
+    @StateObject private var indicator = GatewayTrafficIndicator()
+    private var gatewayTraffic: GatewayTraffic { indicator.traffic }
     @State private var savedPoolAccountID: String?
     @State private var observedFailures: [CodexBarHybridTargetSelection: (status: Int, expires: Date)] = [:]
     @AppStorage(DesktopRouteSnapshot.reminderKey) private var remindAfterSwitch = true
@@ -1921,7 +1968,7 @@ struct MenuBarView: View {
     @MainActor
     private func observeAccountTraffic() async {
         routeCounts = RouteObservation()
-        gatewayTraffic = store.gatewayTraffic
+        indicator.refresh(store)
         savedPoolAccountID = isAutomatic && store.aggregateRoutedAccountID == nil ? store.lastKnownPoolAccountID() : nil
         guard let route = store.resolvedRoute else { return }
         let start = store.routeChangedAt
@@ -1944,36 +1991,31 @@ struct MenuBarView: View {
             if provider?.usesChatCompletionsGateway == true { return URL(string: ChatCompletionsGatewayConfiguration.baseURLString) ?? direct }
             return provider?.baseURL.flatMap { URL(string: $0) } ?? direct
         }
-        var nextRead = Date.distantPast
         while !Task.isCancelled && isPanelVisible {
             store.refreshDesktopRoute()
             guard store.routeChangedAt == start else { return }
-            let traffic = store.gatewayTraffic
-            if traffic != gatewayTraffic { gatewayTraffic = traffic }
             if observedFailures.values.contains(where: { $0.expires <= Date() }) {
                 observedFailures = observedFailures.filter { $0.value.expires > Date() }
             }
-            if Date() >= nextRead {
-                store.verifySavedRoute()
-                nextRead = Date().addingTimeInterval(5)
-                let db = CodexPaths.logsSQLiteURL
-                let since = max(start, Date().addingTimeInterval(-300))
-                let sample = await Task.detached(priority: .utility) {
-                    RouteObservation.readSample(dbURL: db, since: since, direct: direct, bridge: bridge, previous: previousURL)
-                }.value
-                guard !Task.isCancelled, store.routeChangedAt == start else { return }
-                store.refreshDesktopRoute()
-                guard store.routeChangedAt == start else { return }
-                routeCounts = sample.counts
-                if pending == nil, !route.routesOpenAITargetThroughGateway, !store.routeFileMismatch, let code = sample.latestStatus {
-                    if code >= 400 {
-                        observedFailures[key] = (code, sample.timestamp.addingTimeInterval(300))
-                    } else if (200..<300).contains(code) {
-                        observedFailures[key] = nil
-                    }
+            indicator.refresh(store)
+            store.verifySavedRoute()
+            let db = CodexPaths.logsSQLiteURL
+            let since = max(start, Date().addingTimeInterval(-300))
+            let sample = await Task.detached(priority: .utility) {
+                RouteObservation.readSample(dbURL: db, since: since, direct: direct, bridge: bridge, previous: previousURL)
+            }.value
+            guard !Task.isCancelled, store.routeChangedAt == start else { return }
+            store.refreshDesktopRoute()
+            guard store.routeChangedAt == start else { return }
+            routeCounts = sample.counts
+            if pending == nil, !route.routesOpenAITargetThroughGateway, !store.routeFileMismatch, let code = sample.latestStatus {
+                if code >= 400 {
+                    observedFailures[key] = (code, sample.timestamp.addingTimeInterval(300))
+                } else if (200..<300).contains(code) {
+                    observedFailures[key] = nil
                 }
             }
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            try? await Task.sleep(for: .seconds(5))
         }
     }
 
@@ -2255,6 +2297,7 @@ struct MenuBarView: View {
     private func handleMenuPresentationOpened() {
         store.refreshDesktopRoute()
         store.verifySavedRoute()
+        indicator.start(store)
         isPanelVisible = true
         countdownTimerConnection?.cancel()
         countdownTimerConnection = countdownTimer.connect()
@@ -2267,6 +2310,7 @@ struct MenuBarView: View {
     }
 
     private func handleMenuPresentationClosed() {
+        indicator.stop()
         isPanelVisible = false
         switchFeedback = nil
         runningThreadRefreshController.reset()

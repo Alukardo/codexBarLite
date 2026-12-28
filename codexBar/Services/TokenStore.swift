@@ -589,6 +589,15 @@ final class TokenStore: ObservableObject {
 
     var gatewayTraffic: GatewayTraffic { openAIAccountGatewayService.trafficSnapshot() }
 
+    var gatewayActivityChanges: AnyPublisher<Void, Never> {
+        NotificationCenter.default.publisher(for: .gatewayActivityChanged)
+            .filter { [weak gateway = openAIAccountGatewayService] event in
+                event.object as? OpenAIAccountGatewayControlling === gateway
+            }
+            .map { _ in () }
+            .eraseToAnyPublisher()
+    }
+
     /// Ignore normal distribution, transport errors and short rate limits.
     func rotatePoolLoginIfNeeded(now: Date = Date()) {
         guard config.openAI.accountUsageMode == .aggregateGateway,
