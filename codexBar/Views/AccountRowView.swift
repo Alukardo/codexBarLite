@@ -110,7 +110,24 @@ struct AccountUpdateLabel: View {
     }
 }
 
-/// One org/account row under an email group
+struct PoolAccountStatus {
+    let inUse: Bool
+    let unavailableReason: String?
+
+    var title: String {
+        if inUse { return L.zh ? "使用中" : "In use" }
+        if unavailableReason != nil { return L.zh ? "不可用" : "Unavailable" }
+        return L.zh ? "可用" : "Ready"
+    }
+
+    var color: Color { inUse ? .green : unavailableReason == nil ? .secondary : .red }
+
+    var hint: String {
+        let details = unavailableReason ?? (L.zh ? "可接收新请求" : "Available for new requests")
+        return inUse ? title + " · " + details : details
+    }
+}
+
 struct AccountRowView: View {
     private var mint: Color { MenuSurface.accent }
     let account: TokenAccount
@@ -119,6 +136,7 @@ struct AccountRowView: View {
     let rowState: OpenAIAccountRowState
     var routeTraffic: AccountTraffic? = nil
     var automatic = false
+    var poolStatus: PoolAccountStatus?
     private var traffic: AccountTraffic {
         routeTraffic ?? .official(account, current: rowState.isNextUseTarget, reserve: false, failure: nil)
     }
@@ -139,7 +157,19 @@ struct AccountRowView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                traffic.indicator
+                if let poolStatus {
+                    HStack(spacing: 4) {
+                        Circle().fill(poolStatus.color).frame(width: 7, height: 7)
+                        Text(poolStatus.title).font(MenuSurface.font(size: 9, weight: .medium))
+                            .foregroundStyle(poolStatus.color)
+                    }
+                    .fixedSize()
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(poolStatus.hint)
+                    .help(poolStatus.hint)
+                } else {
+                    traffic.indicator
+                }
 
                 VStack(alignment: .leading, spacing: 1) {
                     Text(self.accountLabel)
@@ -175,19 +205,8 @@ struct AccountRowView: View {
             if self.showsQuotaDetails {
                 CodexAccountQuotaView(account: self.account, mode: self.usageDisplayMode, now: self.now,
                                       showsFooter: !self.compactManagement)
-                if self.rowState.runningThreadBadgeTitle != nil {
-                    HStack {
-                        Spacer(minLength: 0)
-                        self.runningThreadBadge
-                    }
-                }
             } else {
-                HStack(spacing: 6) {
-                    self.usageSummary
-                        .layoutPriority(1)
-                    Spacer(minLength: 0)
-                    self.runningThreadBadge
-                }
+                self.usageSummary.frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.vertical, self.compactManagement ? 6 : 8)
@@ -226,20 +245,6 @@ struct AccountRowView: View {
             Button(role: .destructive, action: onDelete) {
                 Label(L.delete, systemImage: "trash")
             }
-        }
-    }
-
-    @ViewBuilder
-    private var runningThreadBadge: some View {
-        if let title = self.rowState.runningThreadBadgeTitle {
-            Text(title)
-                .font(MenuSurface.font(size: 9, weight: .medium))
-                .lineLimit(1)
-                .padding(.horizontal, 5)
-                .padding(.vertical, 2)
-                .background(Color.primary.opacity(0.10))
-                .foregroundColor(Color.primary.opacity(0.68))
-                .cornerRadius(4)
         }
     }
 

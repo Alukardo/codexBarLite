@@ -22,6 +22,11 @@ struct OpenAIAggregateRouteRecord: Codable, Equatable {
 protocol OpenAIAggregateRouteJournalStoring {
     func recordRoute(threadID: String, accountID: String, timestamp: Date)
     func routeHistory() -> [OpenAIAggregateRouteRecord]
+    func latestAccountID() -> String?
+}
+
+extension OpenAIAggregateRouteJournalStoring {
+    func latestAccountID() -> String? { routeHistory().last?.accountID }
 }
 
 private struct OpenAIAggregateGatewayLeaseSnapshot: Codable, Equatable {
@@ -81,6 +86,7 @@ final class OpenAIAggregateGatewayLeaseStore: OpenAIAggregateGatewayLeaseStoring
 
 private struct OpenAIAggregateRouteJournalSnapshot: Codable, Equatable {
     var routes: [OpenAIAggregateRouteRecord]
+    var latestAccountID: String?
     var updatedAt: Date
 }
 
@@ -102,10 +108,17 @@ final class OpenAIAggregateRouteJournalStore: OpenAIAggregateRouteJournalStoring
 
         self.queue.sync {
             var snapshot = self.loadSnapshot()
+            // 不同线程交替复用原有绑定时，只更新最近账号，保留线程的初次绑定时间。
             if let last = snapshot.routes.last(where: { $0.threadID == threadID }),
                last.accountID == accountID {
+                if snapshot.latestAccountID != accountID {
+                    snapshot.latestAccountID = accountID
+                    snapshot.updatedAt = timestamp
+                    self.saveSnapshot(snapshot)
+                }
                 return
             }
+            snapshot.latestAccountID = accountID
 
             snapshot.routes.append(
                 OpenAIAggregateRouteRecord(
@@ -117,6 +130,13 @@ final class OpenAIAggregateRouteJournalStore: OpenAIAggregateRouteJournalStoring
             snapshot.updatedAt = timestamp
             self.pruneRoutes(in: &snapshot, referenceDate: timestamp)
             self.saveSnapshot(snapshot)
+        }
+    }
+
+    func latestAccountID() -> String? {
+        self.queue.sync {
+            let snapshot = self.loadSnapshot()
+            return snapshot.latestAccountID ?? snapshot.routes.last?.accountID
         }
     }
 

@@ -295,6 +295,10 @@ final class TokenStore: ObservableObject {
     private let openRouterGatewayLeaseStore: OpenRouterGatewayLeaseStoring
     private let aggregateGatewayLeaseStore: OpenAIAggregateGatewayLeaseStoring
     private let aggregateRouteJournalStore: OpenAIAggregateRouteJournalStoring
+
+    func lastKnownPoolAccountID() -> String? {
+        aggregateRouteJournalStore.latestAccountID()
+    }
     private let codexRunningProcessIDs: () -> Set<pid_t>
     private let usageRefreshStateQueue = DispatchQueue(label: "lzl.codexbar.usage-refresh-state")
     private var isRefreshingAllUsage = false

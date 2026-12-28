@@ -572,6 +572,14 @@ final class UpdateCoordinator: ObservableObject {
         }
     }
 
+    var currentVersion: String { environment.currentVersion }
+
+    var readyDownloadURL: URL? {
+        guard let pendingAvailability, downloadedArtifactID == pendingAvailability.selectedArtifact.id,
+              let downloadedUpdateURL, FileManager.default.fileExists(atPath: downloadedUpdateURL.path) else { return nil }
+        return downloadedUpdateURL
+    }
+
     func downloadPendingUpdate() {
         guard let availability = self.pendingAvailability else { return }
         self.downloadInBackground(availability)

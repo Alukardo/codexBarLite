@@ -562,9 +562,7 @@ private struct SettingsUsagePage: View {
 struct SettingsUpdatesPage: View {
     @ObservedObject var updateCoordinator: UpdateCoordinator
 
-    private var currentVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
-    }
+    private var currentVersion: String { updateCoordinator.currentVersion }
 
     private var latestVersion: String {
         if let availability = self.updateCoordinator.pendingAvailability {
@@ -628,45 +626,35 @@ struct SettingsUpdatesPage: View {
                 Button(L.settingsUpdatesCheckAction) {
                     Task { await self.updateCoordinator.checkForUpdates(trigger: .manual) }
                 }
-                .disabled(self.updateCoordinator.isChecking)
+                .disabled(updateCoordinator.isChecking || updateCoordinator.isDownloading)
 
-                if self.updateCoordinator.pendingAvailability != nil {
-                    Button(L.settingsUpdatesInstallAction) {
-                        Task { await self.updateCoordinator.handleToolbarAction() }
-                    }
-                    .disabled(self.updateCoordinator.isChecking)
-                }
-            }
-
-            if self.updateCoordinator.isDownloading {
-                HStack(spacing: 8) {
+                if updateCoordinator.isDownloading {
                     ProgressView().controlSize(.small)
-                    Text(L.zh ? "正在下载更新…" : "Downloading update…").font(.system(size: 11))
-                }
-            } else if let downloadedURL = self.updateCoordinator.downloadedUpdateURL {
-                Button(L.zh ? "在 Finder 中显示下载的更新" : "Show downloaded update in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([downloadedURL])
-                }
-            } else if self.updateCoordinator.pendingAvailability != nil {
-                Button(L.zh ? "下载更新" : "Download update") {
-                    self.updateCoordinator.downloadPendingUpdate()
+                    Text(L.zh ? "正在下载…" : "Downloading…").font(.system(size: 11))
+                } else if let pending = updateCoordinator.pendingAvailability {
+                    if let url = updateCoordinator.readyDownloadURL {
+                        Button(L.zh ? "在 Finder 中显示" : "Show in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([url])
+                        }
+                    } else {
+                        Button(updateCoordinator.downloadError == nil
+                               ? (L.zh ? "下载更新" : "Download update")
+                               : (L.zh ? "重试下载" : "Retry download")) {
+                            updateCoordinator.downloadPendingUpdate()
+                        }
+                        .disabled(updateCoordinator.isChecking)
+                    }
+                    Link(L.zh ? "版本说明" : "Release notes", destination: pending.release.releaseNotesURL)
                 }
             }
             if let downloadError = self.updateCoordinator.downloadError {
                 Text(downloadError).font(.system(size: 11)).foregroundStyle(.red)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text(L.settingsUpdatesSourceNote)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-
-                Text(L.settingsUpdatesReissueLimitNote)
-                    .font(.system(size: 10))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Text(L.settingsUpdatesSourceNote)
+                .font(.system(size: 10))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

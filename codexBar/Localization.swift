@@ -154,27 +154,19 @@ enum L {
     static var settingsUsagePageTitle: String { zh ? "用量设置" : "Usage Settings" }
     static var settingsUpdatesPageTitle: String { zh ? "更新" : "Updates" }
     static var settingsUpdatesPageHint: String {
-        zh
-            ? "从这里检查 GitHub Releases 上首个可安装的正式稳定版本，并继续下载或安装当前可用更新。"
-            : "Check the first installable stable release on GitHub Releases here, then continue to download or install the current update."
+        zh ? "下载完成后，在 Finder 中打开安装包进行更新。" : "Open the downloaded package in Finder to install the update."
     }
     static var settingsUpdatesCurrentVersionTitle: String { zh ? "当前版本" : "Current Version" }
     static var settingsUpdatesLatestVersionTitle: String { zh ? "GitHub 最新稳定版本" : "Latest Stable Version on GitHub" }
     static var settingsUpdatesStatusTitle: String { zh ? "更新状态" : "Update Status" }
     static var settingsUpdatesUnknownVersion: String { zh ? "尚未检查" : "Not Checked Yet" }
-    static var settingsUpdatesCheckAction: String { zh ? "检查 GitHub 上的最新稳定版本" : "Check the Latest Stable Version on GitHub" }
-    static var settingsUpdatesInstallAction: String { zh ? "继续下载或安装更新" : "Continue Download or Install" }
+    static var settingsUpdatesCheckAction: String { zh ? "检查更新" : "Check for updates" }
     static var settingsUpdatesChecking: String { zh ? "正在检查 GitHub 上的最新稳定版本…" : "Checking the latest stable version on GitHub..." }
     static var settingsUpdatesIdle: String { zh ? "尚未发起更新检查。" : "No update check has been started yet." }
     static var settingsUpdatesSourceNote: String {
         zh
             ? "优先读取 Lite 稳定版清单，清单不可用时再查询 GitHub Releases。"
             : "Checks the Lite stable manifest first, then GitHub Releases if needed."
-    }
-    static var settingsUpdatesReissueLimitNote: String {
-        zh
-            ? "如果你已安装首发 1.1.9，同版本重发不会自动显示为可升级；需要手工下载重发 build。"
-            : "If you already installed the first 1.1.9 build, a same-version reissue will not show up as an upgrade automatically; you must download the reissued build manually."
     }
     static func settingsUpdatesUpToDate(_ version: String) -> String {
         zh ? "当前版本 \(version) 已与 GitHub 上的最新稳定版本一致。" : "The current version \(version) already matches the latest stable version on GitHub."

@@ -15,6 +15,18 @@ final class OpenAIRunningThreadAttributionServiceTests: CodexBarTestCase {
         XCTAssertEqual(resolutionCount, 0)
     }
 
+    func testLatestAccountSurvivesRestartWhenReturningToExistingThread() {
+        let url = CodexPaths.openAIGatewayRouteJournalURL
+        let journal = OpenAIAggregateRouteJournalStore(fileURL: url)
+        let now = Date()
+        journal.recordRoute(threadID: "first", accountID: "a", timestamp: now)
+        journal.recordRoute(threadID: "second", accountID: "b", timestamp: now.addingTimeInterval(1))
+        journal.recordRoute(threadID: "first", accountID: "a", timestamp: now.addingTimeInterval(2))
+        let restored = OpenAIAggregateRouteJournalStore(fileURL: url)
+        XCTAssertEqual(restored.latestAccountID(), "a")
+        XCTAssertEqual(restored.routeHistory().map(\.accountID), ["a", "b"])
+    }
+
     func testLoadPrefersAggregateRouteJournalOverSwitchJournal() throws {
         let now = self.date("2026-04-05T12:00:00Z")
         let runtimeStore = self.makeRuntimeStore()

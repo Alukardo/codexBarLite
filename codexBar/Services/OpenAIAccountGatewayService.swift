@@ -1014,6 +1014,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     }
 
     private var trafficCounts: [String: Int] = [:]
+    // WebSocket 握手和空闲保活均不算请求。按连接跟踪在途响应。
+    private var pendingSockets: [ObjectIdentifier: (account: String, count: Int)] = [:]
     private var recentFailures: [String: (Int, Date)] = [:]
 
     private func trackTraffic(_ id: String, delta: Int) {
@@ -1032,7 +1034,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     func trafficSnapshot() -> GatewayTraffic {
         stateQueue.sync {
             let now = Date()
-            let active = Set(self.trafficCounts.keys)
+            let active = Set(self.trafficCounts.keys).union(self.pendingSockets.values.map(\.account))
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
             let exhausted = blocked.filter { self.runtimeBlockedAccounts[$0]?.exhausted == true }
@@ -1489,6 +1491,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
             if self.lastRoutedAccountID != accountID {
                 self.lastRoutedAccountID = accountID
+                shouldRecordRoute = true
                 routeChanged = true
             }
             if let stickyKey, stickyKey.isEmpty == false {
@@ -3043,7 +3046,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     private func routedWebSocketPayload(
         _ payload: Data,
-        accountID: String
+        accountID: String,
+        socket: ObjectIdentifier? = nil
     ) throws -> Data {
         guard let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any],
               object["type"] as? String == "response.create" else { return payload }
@@ -3058,6 +3062,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             throw OpenAIAccountGatewayQuotaReserveError.accountUnavailable
         }
         self.observeRequestedModel(object)
+        if let socket {
+            stateQueue.sync { pendingSockets[socket, default: (accountID, 0)].count += 1 }
+        }
         return payload
     }
 
@@ -3072,7 +3079,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         do {
             routed = try self.routedWebSocketPayload(
                 payload,
-                accountID: accountID
+                accountID: accountID,
+                socket: ObjectIdentifier(upstreamTask)
             )
         } catch let error as OpenAIAccountGatewayQuotaReserveError {
             // 只拒绝本次新请求；保留上游连接，让已经发出的响应与取消控制消息继续完成。
@@ -3120,11 +3128,20 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     ) {
         Task { [weak self] in
             guard let self else { return }
-            self.trackTraffic(accountID, delta: 1)
-            defer { self.trackTraffic(accountID, delta: -1) }
+            let socket = ObjectIdentifier(upstreamTask)
+            defer { self.stateQueue.sync { self.pendingSockets[socket] = nil } }
             do {
                 while true {
                     let message = try await upstreamTask.receive()
+                    if let text = self.webSocketMessageText(message),
+                       text.contains("response.completed") || text.contains("response.failed") || text.contains("response.incomplete") || text.contains("response.cancelled") || text.contains(#""error""#),
+                       let type = self.jsonObject(from: text)?["type"] as? String,
+                       ["response.completed", "response.failed", "response.incomplete", "response.cancelled", "error"].contains(type) {
+                        self.stateQueue.sync {
+                            guard let pending = self.pendingSockets[socket] else { return }
+                            self.pendingSockets[socket] = pending.count > 1 ? (accountID, pending.count - 1) : nil
+                        }
+                    }
                     try await self.forwardUpstreamWebSocketMessage(
                         message,
                         to: connection,

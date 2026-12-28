@@ -184,6 +184,7 @@ struct MenuBarView: View {
     @State private var resetCreditsAnchorView: NSView?
     @State private var isProvidersExpanded = true
     @State private var gatewayTraffic = GatewayTraffic()
+    @State private var savedPoolAccountID: String?
     @State private var observedFailures: [CodexBarHybridTargetSelection: (status: Int, expires: Date)] = [:]
     @AppStorage(DesktopRouteSnapshot.reminderKey) private var remindAfterSwitch = true
     @State private var routeCounts = RouteObservation()
@@ -324,7 +325,9 @@ struct MenuBarView: View {
 
     private var availableCount: Int {
         store.accounts.filter {
-            if case .warning = officialTraffic($0) { return false }
+            let traffic = officialTraffic($0)
+            if case .warning = traffic { return false }
+            if isAutomatic && poolStatus($0, traffic: traffic).unavailableReason != nil { return false }
             return true
         }.count
     }
@@ -647,6 +650,7 @@ struct MenuBarView: View {
                         .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }
+                if isAutomatic { poolRouteSummary }
                 self.codexRouteControls
                 if store.resolvedRoute?.routesOpenAITargetThroughGateway == true,
                    let recent = gatewayTraffic.lastRequest, recent.time >= store.routeChangedAt,
@@ -1153,6 +1157,7 @@ struct MenuBarView: View {
                             rowState: rowState,
                             routeTraffic: traffic,
                             automatic: isAutomatic,
+                            poolStatus: isAutomatic ? poolStatus(account, traffic: traffic) : nil,
                             isRefreshing: refreshingAccounts.contains(account.id),
                             usageDisplayMode: self.store.config.openAI.usageDisplayMode,
                             defaultManualActivationBehavior: self.store.config.openAI.manualActivationBehavior,
@@ -1833,6 +1838,52 @@ struct MenuBarView: View {
         return (L.zh ? "请求异常 · HTTP " : "Request failed · HTTP ") + String(failure.status)
     }
 
+    private var recentPoolID: String? {
+        store.aggregateRoutedAccountID ?? savedPoolAccountID
+    }
+
+    private var poolRouteSummary: some View {
+        let active = store.accounts.filter { gatewayTraffic.active.contains($0.accountId) }
+        let recent = store.accounts.first { $0.accountId == recentPoolID }
+        let label: String
+        let accounts: [TokenAccount]
+        if !active.isEmpty {
+            label = L.zh ? "当前使用" : "In use"
+            accounts = active
+        } else if let recent {
+            label = L.zh ? "最近使用" : "Last used"
+            accounts = [recent]
+        } else {
+            label = L.zh ? "等待首次请求" : "Waiting for first request"
+            accounts = []
+        }
+        let names = accounts.map { accountIdentity($0) }.joined(separator: L.zh ? "、" : ", ")
+        let summary = names.isEmpty ? label : label + " · " + names
+        return Text(summary)
+            .font(MenuSurface.font(size: 11, weight: .medium))
+            .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
+            .fixedSize(horizontal: false, vertical: true)
+            .help(L.zh ? "按本机网关观察到的请求和路由记录显示。" : "Based on local gateway requests and route history.")
+            .accessibilityIdentifier("codexbar.pool.route")
+    }
+
+    private func poolStatus(_ account: TokenAccount, traffic: AccountTraffic) -> PoolAccountStatus {
+        let id = account.accountId
+        let prefs = store.config.openAI
+        let reason: String?
+        if account.quotaExhausted || gatewayTraffic.exhausted.contains(id) {
+            reason = L.zh ? "额度已耗尽" : "Quota exhausted"
+        } else if case .warning(let message) = traffic {
+            reason = message
+        } else if prefs.reserveActiveAccountQuota, account.isActive || prefs.reservedPoolAccountIDs.contains(id),
+                  account.hasReachedPrimaryReserve(reservePercent: prefs.reserveActiveAccountQuotaPercent) {
+            reason = L.zh ? "已达到额度预留线" : "Quota reserve reached"
+        } else {
+            reason = nil
+        }
+        return PoolAccountStatus(inUse: gatewayTraffic.active.contains(id), unavailableReason: reason)
+    }
+
     private func officialTraffic(_ account: TokenAccount) -> AccountTraffic {
         let id = account.accountId
         let route = store.resolvedRoute
@@ -1847,7 +1898,7 @@ struct MenuBarView: View {
         var failure = requestFailure(provider?.id ?? "", id)
         if gatewayTraffic.blocked.contains(id) {
             failure = L.zh ? "请求受限，等待额度恢复" : "Rate limited"
-        } else if let code = gatewayTraffic.failures[id] {
+        } else if !isAutomatic, let code = gatewayTraffic.failures[id] {
             failure = (L.zh ? "请求异常 · HTTP " : "Request failed · HTTP ") + String(code)
         }
         return .official(account, current: current, reserve: ReserveModelPolicy.isReserve(model), failure: failure)
@@ -1871,6 +1922,7 @@ struct MenuBarView: View {
     private func observeAccountTraffic() async {
         routeCounts = RouteObservation()
         gatewayTraffic = store.gatewayTraffic
+        savedPoolAccountID = isAutomatic && store.aggregateRoutedAccountID == nil ? store.lastKnownPoolAccountID() : nil
         guard let route = store.resolvedRoute else { return }
         let start = store.routeChangedAt
         let key = CodexBarHybridTargetSelection(providerId: route.targetProvider.id, accountId: route.targetAccount.id)
