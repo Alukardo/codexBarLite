@@ -154,13 +154,11 @@ private struct ViewReferenceReader: NSViewRepresentable {
 final class GatewayTrafficIndicator: ObservableObject {
     @Published private(set) var traffic = GatewayTraffic()
     private var subscription: AnyCancellable?
-    private let reader = CoalescedBackgroundRefreshController<Set<String>?>()
-    private var history: [OpenAIAggregateRouteRecord] = []
-    private var revision = 0
+    @Published private(set) var bindings: [OpenAIAggregateStickyBindingSnapshot] = []
+    private(set) var boundIDs = Set<String>()
 
     func start(_ store: TokenStore) {
         stop()
-        history = OpenAIAggregateRouteJournalStore().routeHistory()
         subscription = store.gatewayActivityChanges
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak store] in
@@ -171,32 +169,20 @@ final class GatewayTrafficIndicator: ObservableObject {
 
     func stop() {
         subscription = nil
-        reader.reset()
-        history = []
+        boundIDs = []
+        bindings = []
         traffic = GatewayTraffic()
     }
 
     func refresh(_ store: TokenStore) {
         guard subscription != nil else { return }
-        revision += 1
-        let current = revision
-        var snapshot = store.gatewayTraffic
-        snapshot.active = []
-        guard store.isOfficialPoolSelected, store.resolvedRoute?.routesOpenAITargetThroughGateway == true else {
-            if traffic != snapshot { traffic = snapshot }
-            return
+        let snapshot = store.gatewayTraffic
+        let latest = store.poolBindings
+        if bindings != latest {
+            boundIDs = Set(latest.map(\.accountID))
+            bindings = latest
         }
-        let bindings = store.poolTaskBindings
-        let records = history
-        let root = CodexPaths.codexRoot
-        reader.requestRefresh { _ in
-            try? CodexQuotaResumeObservationStore(codexRootURL: root)
-                .runningPoolAccounts(bindings: bindings, history: records)
-        } apply: { [weak self] active in
-            guard let self, self.revision == current else { return }
-            snapshot.active = (active ?? self.traffic.active).subtracting(snapshot.blocked)
-            if self.traffic != snapshot { self.traffic = snapshot }
-        }
+        if traffic != snapshot { traffic = snapshot }
     }
 }
 
@@ -216,12 +202,10 @@ struct MenuBarView: View {
 
     @State private var isPanelVisible = false
     private let resetCreditsPanelID = "reset-credits-hover-panel"
-    private let runningThreadAttributionService = OpenAIRunningThreadAttributionService()
 
     @State private var isRefreshing = false
     @State private var errorBanner: MenuBarErrorBannerState?
     @State private var now = Date()
-    @State private var runningThreadAttribution = OpenAIRunningThreadAttribution.empty
     @State private var refreshingAccounts: Set<String> = []
     @State private var copiedOpenAIAccountGroupEmail: String?
     @State private var isResetCreditsHovered = false
@@ -235,11 +219,10 @@ struct MenuBarView: View {
     @State private var isProvidersExpanded = true
     @StateObject private var indicator = GatewayTrafficIndicator()
     private var gatewayTraffic: GatewayTraffic { indicator.traffic }
-    @State private var savedPoolAccountID: String?
     @State private var observedFailures: [CodexBarHybridTargetSelection: (status: Int, expires: Date)] = [:]
     @AppStorage(DesktopRouteSnapshot.reminderKey) private var remindAfterSwitch = true
     @State private var routeCounts = RouteObservation()
-    @State private var completedBinding: (binding: OpenAIAggregateStickyBindingSnapshot, turn: String)?
+    @State private var completedBindings: [CodexQuotaResumeObservationStore.CompletedBinding] = []
     @State private var releaseFeedback: String?
     @State private var isResetCreditsExpanded = false
     @State private var switchFeedback: OpenAIStatusBannerPresentation?
@@ -250,18 +233,10 @@ struct MenuBarView: View {
     @State private var alignQuotaFeedbackClearTask: Task<Void, Never>?
     @State private var statusItemAvailableContentHeight: CGFloat?
     @State private var countdownTimerConnection: Cancellable?
-    @State private var runningThreadTimerConnection: Cancellable?
-    @State private var runningThreadRefreshController = CoalescedBackgroundRefreshController<OpenAIRunningThreadAttribution>()
     @AppStorage(MenuBarPopoverSizing.preferredHeightDefaultsKey) private var preferredMenuHeight = 0.0
 
     // 容差让系统可以把这些唤醒与其他定时器合并，降低能耗。
     private let countdownTimer = Timer.publish(every: 10, tolerance: 2, on: .main, in: .common)
-    private let runningThreadTimer = Timer.publish(
-        every: OpenAIRunningThreadAttributionService.defaultRecentActivityWindow,
-        tolerance: 1,
-        on: .main,
-        in: .common
-    )
     private static let shortDayFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd"
@@ -283,15 +258,11 @@ struct MenuBarView: View {
     private var groupedAccounts: [OpenAIAccountGroup] {
         OpenAIAccountListLayout.groupedAccounts(
             from: store.accounts,
-            summary: isAutomatic ? .empty : self.runningThreadSummary,
+            summary: .empty,
             quotaSortSettings: self.store.config.openAI.quotaSort,
             preferredAccountOrder: self.store.config.openAI.preferredDisplayAccountOrder,
             highlightActiveAccount: false
         )
-    }
-
-    private var runningThreadSummary: OpenAIRunningThreadAttribution.Summary {
-        self.runningThreadAttribution.summary
     }
 
     private func reportSwitchFailure(_ error: Error) {
@@ -382,12 +353,8 @@ struct MenuBarView: View {
         .onChange(of: self.resetCreditItems.map(\.id)) { _ in
             self.syncResetCreditsPanelAfterItemsChange()
         }
-        .onReceive(runningThreadTimer) { _ in
-            refreshRunningThreadAttribution()
-        }
         .onReceive(NotificationCenter.default.publisher(for: .openAILoginDidSucceed)) { _ in
             self.clearError()
-            refreshRunningThreadAttribution()
         }
         .onReceive(NotificationCenter.default.publisher(for: .openAILoginDidFail)) { notification in
             self.setGenericError(
@@ -526,8 +493,7 @@ struct MenuBarView: View {
         if let route = self.store.resolvedRoute {
             guard route.targetProvider.kind == .openAIOAuth else { return nil }
             if isAutomatic {
-                if let id = gatewayTraffic.active.sorted().first { return store.oauthAccount(accountID: id) }
-                return store.aggregateRoutedAccount
+                return store.accounts.first { indicator.boundIDs.contains($0.accountId) } ?? store.activeAccount()
             }
             return self.store.accounts.first(where: { $0.accountId == route.targetAccount.id })
         }
@@ -1128,7 +1094,7 @@ struct MenuBarView: View {
                         let traffic = officialTraffic(account)
                         let rowState = OpenAIAccountRowState(
                             isNextUseTarget: store.isSavedTarget(providerID: store.config.oauthProvider()?.id, accountID: account.accountId),
-                            runningThreadCount: self.runningThreadSummary.runningThreadCount(for: account.accountId),
+                            runningThreadCount: 0,
                             accountUsageMode: .switchAccount
                         )
                         AccountRowView(
@@ -1688,7 +1654,6 @@ struct MenuBarView: View {
             self.switchFeedback = store.pendingDesktopRoute == nil && !store.legacyPoolActive ? OpenAIAccountPresentation.manualSwitchBanner(
                 result: result, targetAccount: account, preferences: preferences
             ) : nil
-            self.refreshRunningThreadAttribution()
             self.clearError()
             Task { @MainActor in
                 OpenAIUsagePollingService.shared.refreshNow()
@@ -1819,8 +1784,23 @@ struct MenuBarView: View {
         return (L.zh ? "请求异常 · HTTP " : "Request failed · HTTP ") + String(failure.status)
     }
 
-    private var recentPoolID: String? {
-        store.aggregateRoutedAccountID ?? savedPoolAccountID
+    private func unbind(_ candidate: CodexQuotaResumeObservationStore.CompletedBinding) {
+        completedBindings.removeAll { $0.binding == candidate.binding }
+        Task {
+            let released = await store.releaseCompletedBinding(candidate.binding, turn: candidate.turn)
+            guard isPanelVisible else { return }
+            indicator.refresh(store)
+            releaseFeedback = released
+                ? (L.zh ? "已解除" : "Unbound")
+                : (L.zh ? "状态已变，未解除" : "Changed, not cleared")
+        }
+    }
+
+    private func bindingLabel(_ candidate: CodexQuotaResumeObservationStore.CompletedBinding) -> String {
+        let binding = candidate.binding
+        let account = store.oauthAccount(accountID: binding.accountID).map(accountIdentity) ?? "—"
+        let title = preferences.hideAccountEmail ? "" : String(candidate.title.prefix(30))
+        return [account, title, "…" + binding.threadID.suffix(10)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     @ViewBuilder
@@ -1837,24 +1817,25 @@ struct MenuBarView: View {
                             do { try await Task.sleep(for: .seconds(3)) } catch { return }
                             self.releaseFeedback = nil
                         }
-                } else if let candidate = completedBinding, gatewayTraffic.active.isEmpty,
-                          candidate.binding.accountID == recentPoolID {
-                    Button(L.zh ? "解除绑定" : "Unbind") {
-                        completedBinding = nil
-                        Task {
-                            let released = await store.releaseCompletedBinding(candidate.binding, turn: candidate.turn)
-                            guard isPanelVisible else { return }
-                            releaseFeedback = released
-                                ? (L.zh ? "已解除" : "Unbound")
-                                : (L.zh ? "状态已变，未解除" : "Changed, not cleared")
+                } else {
+                    let eligible = completedBindings.filter { indicator.bindings.contains($0.binding) }
+                    if indicator.bindings.count > 1, !eligible.isEmpty {
+                        Menu(L.zh ? "解除绑定" : "Unbind") {
+                            ForEach(eligible, id: \.binding.threadID) { candidate in
+                                Button(bindingLabel(candidate)) { unbind(candidate) }
+                            }
                         }
+                        .controlSize(.mini)
+                        .fixedSize()
+                        .help(L.zh ? "选择已完成的会话，仅解除该会话的绑定。" : "Choose a completed session to unbind.")
+                    } else if let candidate = eligible.first {
+                        Button(L.zh ? "解除绑定" : "Unbind") { unbind(candidate) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.mini)
+                            .fixedSize()
+                            .help(bindingLabel(candidate))
+                            .accessibilityIdentifier("codexbar.route.unbind")
                     }
-                    .buttonStyle(.bordered)
-                    .controlSize(.mini)
-                    .fixedSize()
-                    .help(L.zh ? "解除最近已完成会话的账号绑定，下次请求重新选择账号。保留会话历史。"
-                               : "Unbind the last completed session. Its next request will be routed again. History is preserved.")
-                    .accessibilityIdentifier("codexbar.route.unbind")
                 }
             }
             .frame(minHeight: 20)
@@ -1891,27 +1872,20 @@ struct MenuBarView: View {
     }
 
     private var poolRouteSummary: some View {
-        let active = store.accounts.filter { gatewayTraffic.active.contains($0.accountId) }
-        let recent = store.accounts.first { $0.accountId == recentPoolID }
-        let label: String
-        let accounts: [TokenAccount]
+        let active = store.accounts.filter { poolStatus($0, traffic: officialTraffic($0)).inUse }
+        let names = active.map { accountIdentity($0) }.joined(separator: L.zh ? "、" : ", ")
+        let summary: String
         if !active.isEmpty {
-            label = L.zh ? "任务执行中" : "Running tasks"
-            accounts = active
-        } else if let recent {
-            label = L.zh ? "最近使用" : "Last used"
-            accounts = [recent]
+            summary = (L.zh ? "当前绑定 · " : "Bound · ") + names
+        } else if !store.accounts.isEmpty && availableCount == 0 {
+            summary = L.zh ? "暂无可用账号" : "No available accounts"
         } else {
-            label = L.zh ? "等待首次请求" : "Waiting for first request"
-            accounts = []
+            summary = L.zh ? "暂无会话绑定" : "No bound sessions"
         }
-        let names = accounts.map { accountIdentity($0) }.joined(separator: L.zh ? "、" : ", ")
-        let summary = names.isEmpty ? label : label + " · " + names
         return Text(summary)
             .font(MenuSurface.font(size: 11, weight: .medium))
             .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
-            .lineLimit(1)
-            .truncationMode(.middle)
+            .fixedSize(horizontal: false, vertical: true)
             .help(summary)
             .accessibilityIdentifier("codexbar.pool.route")
     }
@@ -1930,14 +1904,14 @@ struct MenuBarView: View {
         } else {
             reason = nil
         }
-        return PoolAccountStatus(inUse: gatewayTraffic.active.contains(id), unavailableReason: reason)
+        return PoolAccountStatus(inUse: reason == nil && indicator.boundIDs.contains(id), unavailableReason: reason)
     }
 
     private func officialTraffic(_ account: TokenAccount) -> AccountTraffic {
         let id = account.accountId
         let provider = store.config.oauthProvider()
         // 手动模式以已保存的请求目标为准。旧客户端的目标仍由重启提醒单独说明。
-        let current = isAutomatic ? gatewayTraffic.active.contains(id)
+        let current = isAutomatic ? indicator.boundIDs.contains(id)
             : store.isSavedTarget(providerID: provider?.id, accountID: id)
         let model = provider?.accounts.first(where: { $0.id == id })?.selectedModelID
             ?? provider?.defaultModel ?? store.config.global.defaultModel
@@ -1965,7 +1939,6 @@ struct MenuBarView: View {
     private func observeAccountTraffic() async {
         routeCounts = RouteObservation()
         indicator.refresh(store)
-        savedPoolAccountID = isAutomatic && store.aggregateRoutedAccountID == nil ? store.lastKnownPoolAccountID() : nil
         guard let route = store.resolvedRoute else { return }
         let start = store.routeChangedAt
         let key = CodexBarHybridTargetSelection(providerId: route.targetProvider.id, accountId: route.targetAccount.id)
@@ -1997,21 +1970,17 @@ struct MenuBarView: View {
             store.verifySavedRoute()
             let db = CodexPaths.logsSQLiteURL
             let since = max(start, Date().addingTimeInterval(-300))
-            let candidate = isAutomatic ? store.idlePoolBinding : nil
+            let candidates = isAutomatic ? store.idlePoolBindings : []
             let root = CodexPaths.codexRoot
-            let (sample, turn) = await Task.detached(priority: .utility) {
+            let (sample, completed) = await Task.detached(priority: .utility) {
                 let observation = RouteObservation.readSample(dbURL: db, since: since, direct: direct, bridge: bridge, previous: previousURL)
-                let turn = candidate.flatMap { CodexQuotaResumeObservationStore(codexRootURL: root).completedBindingTurn($0) }
-                return (observation, turn)
+                let finished = CodexQuotaResumeObservationStore(codexRootURL: root).completedBindings(candidates)
+                return (observation, finished)
             }.value
             guard !Task.isCancelled, store.routeChangedAt == start else { return }
             store.refreshDesktopRoute()
             guard store.routeChangedAt == start else { return }
-            if let candidate, let turn, store.idlePoolBinding == candidate {
-                completedBinding = (candidate, turn)
-            } else {
-                completedBinding = nil
-            }
+            completedBindings = completed
             routeCounts = sample.counts
             if pending == nil, !route.routesOpenAITargetThroughGateway, !store.routeFileMismatch, let code = sample.latestStatus {
                 if code >= 400 {
@@ -2299,25 +2268,19 @@ struct MenuBarView: View {
         isPanelVisible = true
         countdownTimerConnection?.cancel()
         countdownTimerConnection = countdownTimer.connect()
-        runningThreadTimerConnection?.cancel()
-        runningThreadTimerConnection = runningThreadTimer.connect()
         store.markActiveAccount()
         isProvidersExpanded = true
-        refreshRunningThreadAttribution()
         triggerRefreshOnOpenIfNeeded()
     }
 
     private func handleMenuPresentationClosed() {
         indicator.stop()
-        completedBinding = nil
+        completedBindings = []
         releaseFeedback = nil
         isPanelVisible = false
         switchFeedback = nil
-        runningThreadRefreshController.reset()
         countdownTimerConnection?.cancel()
         countdownTimerConnection = nil
-        runningThreadTimerConnection?.cancel()
-        runningThreadTimerConnection = nil
         openRefreshGate.resetForClose()
         pendingResetCreditsHide?.cancel()
         pendingResetCreditsHide = nil
@@ -2355,7 +2318,6 @@ struct MenuBarView: View {
         let outcomes = await WhamService.shared.refreshAll(store: store)
         store.load()
         now = Date()
-        refreshRunningThreadAttribution()
         self.applyRefreshFeedback(
             announceResult: announceResult,
             message: self.refreshFailureMessage(from: outcomes)
@@ -2408,7 +2370,6 @@ struct MenuBarView: View {
         let outcome = await self.refreshOneRetryingIfSkipped(account)
         store.load()
         now = Date()
-        refreshRunningThreadAttribution()
         self.applyRefreshFeedback(
             announceResult: announceResult,
             message: self.refreshFailureMessage(for: account, outcome: outcome)
@@ -2460,7 +2421,6 @@ struct MenuBarView: View {
                 return self.store.oauthAccount(accountID: account.accountId)
             }
         )
-        self.refreshRunningThreadAttribution()
 
         if report.wasAlreadyRunning || report.wasDisabled {
             return
@@ -2558,19 +2518,7 @@ struct MenuBarView: View {
         )
     }
 
-    private func refreshRunningThreadAttribution() {
-        let now = Date()
-        let service = self.runningThreadAttributionService
 
-        self.runningThreadRefreshController.requestRefresh(now: now) { refreshDate in
-            service.load(now: refreshDate)
-        } apply: { attribution in
-            if self.runningThreadAttribution != attribution {
-                self.now = Date()
-                self.runningThreadAttribution = attribution
-            }
-        }
-    }
 }
 
 private enum AddProviderPreset: String, CaseIterable, Identifiable {

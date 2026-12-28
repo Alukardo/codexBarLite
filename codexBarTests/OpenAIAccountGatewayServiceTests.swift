@@ -104,12 +104,12 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             if marker != "normal" {
                 try await Task.sleep(nanoseconds:100_000_000)
                 if marker == "history-seed-turn" {
-                    XCTAssertTrue(indicator.traffic.active.isEmpty, "没有任务记录的请求不点亮账号")
+                    XCTAssertEqual(indicator.boundIDs, ["A"])
                     XCTAssertTrue(service.trafficSnapshot().active.isEmpty)
                 }
-                if marker == "stop-B" { XCTAssertTrue(indicator.traffic.active.isEmpty) }
+                if marker == "stop-B" { XCTAssertEqual(indicator.boundIDs, ["C"]) }
                 if marker == "late-error" {
-                    XCTAssertFalse(indicator.traffic.active.contains("A"))
+                    XCTAssertFalse(indicator.boundIDs.contains("A"))
                     XCTAssertTrue(result.body.contains("partial"))
                     XCTAssertTrue(result.body.contains("response.failed"))
                     XCTAssertEqual(attempts.count, 1)
@@ -579,6 +579,44 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         XCTAssertTrue(service.clearStickyBinding(ifUnchanged: refreshed))
         XCTAssertTrue(service.stickyBindingsSnapshot().isEmpty)
         XCTAssertEqual(routeJournalStore.routeHistory().map(\.threadID), ["thread-sticky-clear"])
+    }
+
+    @MainActor
+    func testLightsFollowMultipleIdleBindingsUntilLastRelease() async throws {
+        let gateway = makeService()
+        let store = TokenStore(openAIAccountGatewayService: gateway, codexRunningProcessIDs: { [] })
+        for id in ["A", "B"] {
+            store.addOrUpdate(try makeOAuthAccount(accountID: id, email: id + "@example.invalid"))
+        }
+        try store.activate(XCTUnwrap(store.oauthAccount(accountID: "A")))
+        try store.setOfficialPoolEnabled(true)
+        let indicator = GatewayTrafficIndicator()
+        indicator.start(store)
+        defer { indicator.stop(); gateway.stop() }
+        XCTAssertTrue(indicator.boundIDs.isEmpty)
+        MockURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        func bind(_ thread: String, to id: String) async throws {
+            gateway.updateState(accounts: store.accounts, quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                                loginPolicy: .init(manualOrder: [id]))
+            _ = try await postToGateway(service: gateway, stickyKey: thread, body: #"{"input":"next"}"#)
+            indicator.refresh(store)
+        }
+        try await bind("first", to: "A")
+        try await bind("second", to: "A")
+        try await bind("third", to: "B")
+        XCTAssertTrue(gateway.trafficSnapshot().active.isEmpty)
+        XCTAssertEqual(indicator.boundIDs, ["A","B"])
+        let first = try XCTUnwrap(indicator.bindings.first { $0.threadID == "first" })
+        XCTAssertTrue(gateway.clearStickyBinding(ifUnchanged: first))
+        indicator.refresh(store)
+        XCTAssertEqual(indicator.boundIDs, ["A","B"])
+        try await bind("second", to: "B")
+        XCTAssertEqual(indicator.boundIDs, ["B"])
+        for binding in indicator.bindings { XCTAssertTrue(gateway.clearStickyBinding(ifUnchanged: binding)) }
+        indicator.refresh(store)
+        XCTAssertTrue(indicator.boundIDs.isEmpty)
     }
 
     func testResponsesProbeGETBuildsWebSocketHandshakeWhenHeadersAndAccountExist() async throws {

@@ -99,56 +99,31 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         return UUID(uuidString: String(parts[0]))?.uuidString.lowercased()
     }
 
-    // 静默不代表结束。只允许解除与同一已完成轮次对应的绑定。
-    func completedBindingTurn(_ binding: OpenAIAggregateStickyBindingSnapshot) -> String? {
-        guard let id = Self.threadUUID(binding.threadID),
-              let value = try? observation(threadID: id),
-              value.isCurrent, value.unavailableReason == nil, value.queuedMessageCount == 0,
-              value.phase == .completed, let ended = value.completedAt,
-              ended.timeIntervalSince1970 >= floor(binding.updatedAt.timeIntervalSince1970),
-              let turn = value.turnID, !turn.isEmpty else { return nil }
-        return turn
+    struct CompletedBinding: Sendable {
+        let binding: OpenAIAggregateStickyBindingSnapshot
+        let turn: String
+        let title: String
     }
 
-    // 按线程索引读取最新轮次。无需扫描对话正文或工具结果，也不依赖最近五秒的日志。
-    func runningPoolAccounts(bindings: [String: String], history: [OpenAIAggregateRouteRecord]) throws -> Set<String> {
-        var previous: [String: OpenAIAggregateRouteRecord] = [:]
-        for record in history {
-            if let id = Self.threadUUID(record.threadID) { previous[id] = record }
+    // 列出可解除的会话时批量读取，实际解除前再核验选中的一条。
+    func completedBindings(_ bindings: [OpenAIAggregateStickyBindingSnapshot]) -> [CompletedBinding] {
+        let ids = Set(bindings.compactMap { Self.threadUUID($0.threadID) })
+        guard !ids.isEmpty,
+              let state = try? ReadConnection(url: databaseURL(basename: "state")),
+              let metadata = try? loadMetadata(from: state, since: nil, ids: ids) else { return [] }
+        let observations = Dictionary(uniqueKeysWithValues: loadObservations(metadata, now: Date()).map { ($0.threadID, $0) })
+        return bindings.compactMap { binding in
+            guard let id = Self.threadUUID(binding.threadID), let value = observations[id],
+                  value.isCurrent, value.unavailableReason == nil, value.queuedMessageCount == 0,
+                  value.phase == .completed, let ended = value.completedAt,
+                  ended.timeIntervalSince1970 >= floor(binding.updatedAt.timeIntervalSince1970),
+                  let turn = value.turnID, !turn.isEmpty else { return nil }
+            return CompletedBinding(binding: binding, turn: turn, title: value.title)
         }
-        let ids = Set(bindings.keys).union(previous.keys).sorted()
-        guard !ids.isEmpty else { return [] }
-        let db = try ReadConnection(url: databaseURL(basename: "thread_history"))
-        let state = try ReadConnection(url: databaseURL(basename: "state"))
-        let placeholders = Array(repeating: "(?)", count: ids.count).joined(separator: ",")
-        let turns = try db.prepare("""
-            WITH candidates(id) AS (VALUES \(placeholders))
-            SELECT id, t.started_at FROM candidates
-            JOIN thread_turns t ON t.thread_id = id AND t.rollout_ordinal = (
-                SELECT MAX(u.rollout_ordinal) FROM thread_turns u WHERE u.thread_id = id
-            )
-            WHERE t.status IN ('inProgress','in_progress') AND t.completed_at IS NULL
-            """)
-        for (i, id) in ids.enumerated() { try turns.bind(id, at: Int32(i+1)) }
-        var active = Set<String>()
-        while try turns.next() {
-            guard let id = turns.text(0) else { continue }
-            let account: String
-            if let live = bindings[id] {
-                account = live
-            } else if let record = previous[id], let started = turns.integer(1),
-                      record.timestamp.timeIntervalSince1970 >= Double(started) {
-                // 重启后只接受本轮内留下的路由，不能把上一轮的账号当成本轮账号。
-                account = record.accountID
-            } else { continue }
-            let thread = try state.prepare("""
-                SELECT 1 FROM threads WHERE id = ? AND archived = 0
-                    AND model_provider IN ('openai', 'codexbar.openai-oauth')
-                """)
-            try thread.bind(id, at: 1)
-            if try thread.next() { active.insert(account) }
-        }
-        return active
+    }
+
+    func completedBindingTurn(_ binding: OpenAIAggregateStickyBindingSnapshot) -> String? {
+        completedBindings([binding]).first?.turn
     }
 
     func load(

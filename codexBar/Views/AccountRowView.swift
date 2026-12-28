@@ -117,7 +117,7 @@ struct PoolAccountStatus {
     var color: Color { inUse ? .green : unavailableReason == nil ? .secondary : .red }
 
     var hint: String {
-        if inUse { return L.zh ? "有活跃任务绑定此账号" : "An active task is bound to this account" }
+        if inUse { return L.zh ? "有会话绑定此账号" : "A session is bound to this account" }
         return unavailableReason ?? (L.zh ? "可接收新请求" : "Available for new requests")
     }
 }

@@ -12,51 +12,20 @@ final class CodexQuotaResumeObservationStoreTests: XCTestCase {
         try super.tearDownWithError()
     }
 
-    func testRunningPoolAccountsFollowTasksAcrossProjectsAndToolWaits() throws {
-        let f = try fixture()
-        let a = f.threadID
-        let b = UUID().uuidString.lowercased()
-        XCTAssertEqual(CodexQuotaResumeObservationStore.threadUUID(a + ":419"), a)
-        XCTAssertNil(CodexQuotaResumeObservationStore.threadUUID(a + ":bad"))
-        XCTAssertNil(CodexQuotaResumeObservationStore.threadUUID(""))
-        try f.writeTurn(status: "inProgress", completed: false)
-        try f.writeRawItem(id: "build", item: ["type": "commandExecution", "status": "inProgress"])
-        try f.execute("INSERT INTO threads (id, cwd, archived, model_provider) VALUES ('\(b)', '/other', 0, 'openai')", database: f.stateURL)
-        try f.execute("INSERT INTO thread_turns (thread_id,turn_id,rollout_ordinal,status,started_at) VALUES ('\(b)','second',1,'inProgress',1793499990)",database:f.historyURL)
-        var routes = [a:"A", b:"B"]
-        func lights() throws -> Set<String> {
-            try f.store.runningPoolAccounts(bindings: routes, history: [])
-        }
-        XCTAssertEqual(try lights(), ["A","B"])
-        routes[a] = "C"
-        XCTAssertEqual(try lights(), ["C","B"])
-        routes[a] = "B"
-        XCTAssertEqual(try lights(), ["B"])
-        try f.writeTurn(id:"turn-2",ordinal:2,status:"completed")
-        XCTAssertEqual(try lights(), ["B"])
-        let history = [OpenAIAggregateRouteRecord(timestamp:f.now,threadID:b + ":0",accountID:"B")]
-        XCTAssertEqual(try f.store.runningPoolAccounts(bindings:[:],history:history),["B"])
-        XCTAssertTrue(try f.store.runningPoolAccounts(bindings:[:],history:[
-            .init(timestamp:f.now.addingTimeInterval(-60),threadID:b,accountID:"A")]).isEmpty)
-        try f.execute("UPDATE threads SET archived=1 WHERE id='\(b)'",database:f.stateURL)
-        XCTAssertTrue(try lights().isEmpty)
-        try f.execute("UPDATE threads SET archived=0 WHERE id='\(b)'",database:f.stateURL)
-        for terminal in ["interrupted","completed","failed"] {
-            try f.execute("UPDATE thread_turns SET status='\(terminal)' WHERE thread_id='\(b)'",database:f.historyURL)
-            XCTAssertTrue(try lights().isEmpty)
-        }
-    }
-
     func testUnbindRequiresConfirmedCompletionAndEmptyQueue() throws {
         let f = try fixture()
         let binding = OpenAIAggregateStickyBindingSnapshot(threadID: f.threadID + ":0", accountID: "A",
                                                          updatedAt: f.now.addingTimeInterval(-10))
+        XCTAssertEqual(CodexQuotaResumeObservationStore.threadUUID(f.threadID + ":419"), f.threadID)
+        XCTAssertNil(CodexQuotaResumeObservationStore.threadUUID(f.threadID + ":bad"))
         try f.writeTurn(status: "inProgress", completed: false)
         XCTAssertNil(f.store.completedBindingTurn(binding))
         try f.writeTurn(status: "failed", errorCode: "usage_limit_exceeded")
         XCTAssertNil(f.store.completedBindingTurn(binding))
         try f.writeTurn(status: "completed")
         XCTAssertEqual(f.store.completedBindingTurn(binding), "turn-1")
+        let second = OpenAIAggregateStickyBindingSnapshot(threadID: f.threadID + ":1", accountID: "B", updatedAt: binding.updatedAt)
+        XCTAssertEqual(f.store.completedBindings([binding, second]).map { $0.binding }, [binding, second])
         try f.queueMessage()
         XCTAssertNil(f.store.completedBindingTurn(binding))
     }

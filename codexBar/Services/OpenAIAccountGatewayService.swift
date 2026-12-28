@@ -34,7 +34,6 @@ protocol OpenAIAccountGatewayControlling: AnyObject {
     )
     func currentRoutedAccountID() -> String?
     func trafficSnapshot() -> GatewayTraffic
-    func taskBindings() -> [String: String]
     func stickyBindingsSnapshot() -> [OpenAIAggregateStickyBindingSnapshot]
     @discardableResult func clearStickyBinding(threadID: String) -> Bool
     func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool
@@ -61,13 +60,10 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
 
 extension OpenAIAccountGatewayControlling {
     func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool {
-        guard stickyBindingsSnapshot().first == binding else { return false }
+        guard stickyBindingsSnapshot().contains(binding) else { return false }
         return clearStickyBinding(threadID: binding.threadID)
     }
     func trafficSnapshot() -> GatewayTraffic { GatewayTraffic() }
-    func taskBindings() -> [String: String] {
-        Dictionary(stickyBindingsSnapshot().map { ($0.threadID, $0.accountID) }, uniquingKeysWith: { first, _ in first })
-    }
     func setLegacyRoute(_ route: LegacyThreadRoute?) {}
     var isRouteListenerReady: Bool { false }
 }
@@ -1029,22 +1025,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     private var pendingSockets: [ObjectIdentifier: (account: String, count: Int)] = [:]
     private var recentFailures: [String: (Int, Date)] = [:]
 
-    // 仅用于显示：首个 HTTP 响应完成前尚无正式绑定。按接收顺序排除迟到的旧请求。
+    // 解除绑定时排除仍有请求在途的会话。
     private var pendingRoutes: [ContinuousClock.Instant: (key: String, accountID: String)] = [:]
-
-    func taskBindings() -> [String: String] {
-        stateQueue.sync {
-            var result: [String: (ContinuousClock.Instant, String)] = [:]
-            func add(_ key: String, _ id: String, _ time: ContinuousClock.Instant) {
-                guard let thread = CodexQuotaResumeObservationStore.threadUUID(key),
-                      result[thread].map({ $0.0 < time }) ?? true else { return }
-                result[thread] = (time, id)
-            }
-            for (key, binding) in stickyBindings { add(key, binding.accountID, binding.receivedAt) }
-            for (time, route) in pendingRoutes { add(route.key, route.accountID, time) }
-            return result.mapValues { $0.1 }
-        }
-    }
 
     private func updateActivity(_ change: () -> Void) {
         stateQueue.sync(execute: change)
@@ -1210,7 +1192,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     func stickyBindingsSnapshot() -> [OpenAIAggregateStickyBindingSnapshot] {
         self.stateQueue.sync {
-            self.stickyBindings.map { key, value in
+            self.pruneStickyBindingsLocked()
+            return self.stickyBindings.map { key, value in
                 OpenAIAggregateStickyBindingSnapshot(
                     threadID: key,
                     accountID: value.accountID,
@@ -1228,22 +1211,23 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     @discardableResult
     func clearStickyBinding(threadID: String) -> Bool {
-        self.stateQueue.sync {
-            self.stickyBindings.removeValue(forKey: threadID) != nil
-        }
+        let removed = stateQueue.sync { stickyBindings.removeValue(forKey: threadID) != nil }
+        if removed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
+        return removed
     }
 
     func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool {
-        stateQueue.sync {
+        let removed = stateQueue.sync {
+            pruneStickyBindingsLocked()
             guard let current = stickyBindings[binding.threadID],
                   current.updatedAt == binding.updatedAt, current.accountID == binding.accountID,
-                  !stickyBindings.values.contains(where: { $0.updatedAt > current.updatedAt }),
-                  trafficCounts[binding.accountID] == nil,
                   !pendingSockets.values.contains(where: { $0.account == binding.accountID }),
                   !pendingRoutes.values.contains(where: { $0.key == binding.threadID }) else { return false }
             stickyBindings.removeValue(forKey: binding.threadID)
             return true
         }
+        if removed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
+        return removed
     }
 
     private func receiveRequest(on connection: NWConnection, accumulated: Data) {
@@ -1438,7 +1422,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     private func snapshot() -> OpenAIAccountGatewaySnapshot {
         self.stateQueue.sync {
-            OpenAIAccountGatewaySnapshot(
+            self.pruneStickyBindingsLocked()
+            return OpenAIAccountGatewaySnapshot(
                 accounts: self.accounts,
                 quotaSortSettings: self.quotaSortSettings,
                 accountUsageMode: self.accountUsageMode,
@@ -1574,6 +1559,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
             self.pruneStickyBindingsLocked()
         }
+        if shouldRecordRoute { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
         if shouldRecordRoute, let stickyKey, stickyKey.isEmpty == false {
             self.routeJournalStore.recordRoute(
                 threadID: stickyKey,
@@ -1592,10 +1578,12 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
     private func clearBinding(stickyKey: String?, accountID: String) {
         guard let stickyKey, stickyKey.isEmpty == false else { return }
-        self.stateQueue.sync {
-            guard self.stickyBindings[stickyKey]?.accountID == accountID else { return }
-            self.stickyBindings.removeValue(forKey: stickyKey)
+        let removed = stateQueue.sync {
+            guard stickyBindings[stickyKey]?.accountID == accountID else { return false }
+            stickyBindings.removeValue(forKey: stickyKey)
+            return true
         }
+        if removed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
     }
 
     private func pruneStickyBindingsLocked() {

@@ -296,9 +296,6 @@ final class TokenStore: ObservableObject {
     private let aggregateGatewayLeaseStore: OpenAIAggregateGatewayLeaseStoring
     private let aggregateRouteJournalStore: OpenAIAggregateRouteJournalStoring
 
-    func lastKnownPoolAccountID() -> String? {
-        aggregateRouteJournalStore.latestAccountID()
-    }
     private let codexRunningProcessIDs: () -> Set<pid_t>
     private let usageRefreshStateQueue = DispatchQueue(label: "lzl.codexbar.usage-refresh-state")
     private var isRefreshingAllUsage = false
@@ -589,7 +586,10 @@ final class TokenStore: ObservableObject {
 
     var gatewayTraffic: GatewayTraffic { openAIAccountGatewayService.trafficSnapshot() }
 
-    var poolTaskBindings: [String: String] { openAIAccountGatewayService.taskBindings() }
+    var poolBindings: [OpenAIAggregateStickyBindingSnapshot] {
+        guard isOfficialPoolSelected, resolvedRoute?.routesOpenAITargetThroughGateway == true else { return [] }
+        return openAIAccountGatewayService.stickyBindingsSnapshot()
+    }
 
     var gatewayActivityChanges: AnyPublisher<Void, Never> {
         NotificationCenter.default.publisher(for: .gatewayActivityChanged)
@@ -1535,13 +1535,10 @@ final class TokenStore: ObservableObject {
         self.accounts.first(where: { $0.accountId == accountID })
     }
 
-    var idlePoolBinding: OpenAIAggregateStickyBindingSnapshot? {
-        guard isOfficialPoolSelected, resolvedRoute?.routesOpenAITargetThroughGateway == true,
-              aggregateGatewayLeaseProcessIDs.isEmpty,
-              let latest = openAIAccountGatewayService.stickyBindingsSnapshot().first,
-              !gatewayTraffic.active.contains(latest.accountID),
-              Date().timeIntervalSince(latest.updatedAt) > CodexThreadRuntimeStore.defaultRecentActivityWindow else { return nil }
-        return latest
+    var idlePoolBindings: [OpenAIAggregateStickyBindingSnapshot] {
+        guard aggregateGatewayLeaseProcessIDs.isEmpty else { return [] }
+        let cutoff = Date().addingTimeInterval(-CodexThreadRuntimeStore.defaultRecentActivityWindow)
+        return poolBindings.filter { $0.updatedAt < cutoff }
     }
 
     func releaseCompletedBinding(_ binding: OpenAIAggregateStickyBindingSnapshot, turn: String) async -> Bool {
@@ -1549,7 +1546,7 @@ final class TokenStore: ObservableObject {
         let confirmed = await Task.detached(priority: .userInitiated) {
             CodexQuotaResumeObservationStore(codexRootURL: root).completedBindingTurn(binding)
         }.value
-        guard confirmed == turn, idlePoolBinding == binding else { return false }
+        guard confirmed == turn, idlePoolBindings.contains(binding) else { return false }
         return openAIAccountGatewayService.clearStickyBinding(ifUnchanged: binding)
     }
 
