@@ -616,8 +616,8 @@ struct MenuBarView: View {
             || (self.store.activeProvider != nil && self.store.activeProviderAccount != nil) {
             VStack(alignment: .leading, spacing: 10) {
                 if store.routeFileMismatch {
-                    Text(L.zh ? "请检查 Codex 的登录身份和请求目标，当前配置不匹配或无法读取。"
-                              : "Check the Codex login and target. The configuration differs or cannot be read.")
+                    Text(L.zh ? "请核对 Codex 的登录身份、请求目标和默认模型，当前配置不匹配或无法读取。"
+                              : "Check the Codex login, target and default model. The configuration differs or cannot be read.")
                         .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
                         .fixedSize(horizontal: false, vertical: true)
                 }

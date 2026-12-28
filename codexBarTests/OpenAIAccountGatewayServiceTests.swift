@@ -3957,7 +3957,14 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let result = try await postToGateway(service: service, stickyKey: "shared", body: body)
         XCTAssertEqual(result.statusCode, 200)
         XCTAssertEqual(queue.sync { attempts }, ["Bearer token-a", "Bearer token-b"])
-        XCTAssertEqual(service.trafficSnapshot().exhausted, ["a"])
+        let traffic = service.trafficSnapshot()
+        XCTAssertEqual(traffic.exhausted, ["a"])
+        XCTAssertNil(traffic.failures["a"])
+        XCTAssertFalse(traffic.permitsAutomaticUse("a"))
+        XCTAssertTrue(GatewayTraffic(failures: ["a": 400]).permitsAutomaticUse("a"))
+        for code in [401, 403, 429, 502] {
+            XCTAssertFalse(GatewayTraffic(failures: ["a": code]).permitsAutomaticUse("a"))
+        }
         XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "b")
     }
 

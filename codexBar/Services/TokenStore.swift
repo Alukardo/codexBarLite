@@ -605,7 +605,7 @@ final class TokenStore: ObservableObject {
 
         let eligible = accounts.filter { candidate in
             guard candidate.accountId != base.accountId, candidate.isAvailableForNextUseRouting,
-                  !traffic.blocked.contains(candidate.accountId), traffic.failures[candidate.accountId] == nil,
+                  traffic.permitsAutomaticUse(candidate.accountId),
                   !candidate.accessToken.isEmpty, !candidate.refreshToken.isEmpty, !candidate.idToken.isEmpty,
                   candidate.expiresAt.map({ $0 > now }) ?? true else { return false }
             var proposed = config

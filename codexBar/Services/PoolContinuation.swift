@@ -37,8 +37,8 @@ final class PoolContinuation: ObservableObject {
             let traffic = store.gatewayTraffic
             let prefs = store.config.openAI
             return store.accounts.contains { account in
-                account.isAvailableForNextUseRouting && !traffic.blocked.contains(account.accountId) &&
-                    traffic.failures[account.accountId] == nil && (account.expiresAt ?? .distantFuture) > Date() &&
+                account.isAvailableForNextUseRouting && traffic.permitsAutomaticUse(account.accountId) &&
+                    (account.expiresAt ?? .distantFuture) > Date() &&
                     !account.isUsageSnapshotStale(maxAge: OpenAIUsagePollingPolicy.allAccountsRefreshInterval) &&
                     !(prefs.reserveActiveAccountQuota &&
                       (account.isActive || prefs.reservedPoolAccountIDs.contains(account.accountId)) &&

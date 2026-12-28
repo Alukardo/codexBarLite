@@ -138,6 +138,7 @@ struct CodexSyncService: CodexSynchronizing {
     // Read-only check for independent edits while the menu is open. Never log file contents.
     func matchesRoute(_ route: ResolvedCodexRoute, config: CodexBarConfig) -> Bool {
         guard matchesLogin(route), let text = readString(CodexPaths.configTomlURL) else { return false }
+        guard rootSettingValue(text, key: "model") == route.effectiveModel else { return false }
         let id = rootSettingValue(text, key: "model_provider")
         let base = rootSettingValue(text, key: "openai_base_url")
         if route.targetProvider.kind == .openAIOAuth {

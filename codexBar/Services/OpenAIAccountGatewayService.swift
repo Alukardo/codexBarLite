@@ -47,6 +47,13 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
     var blocked: Set<String> = []
     var exhausted: Set<String> = []
     var failures: [String: Int] = [:]
+
+    // 请求参数错误只影响该请求。登录、限流及上游故障仍需等待。
+    func permitsAutomaticUse(_ id: String) -> Bool {
+        guard !blocked.contains(id) else { return false }
+        guard let status = failures[id] else { return true }
+        return status != 401 && status != 403 && status != 429 && status < 500
+    }
 }
 
 extension OpenAIAccountGatewayControlling {
@@ -1536,11 +1543,15 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             suggestedRetryAt: suggestedRetryAt
         )
         self.stateQueue.sync {
+            // 有明确阻断期限后，以该期限为准，避免最近失败记录再阻止调度五分钟。
+            if self.recentFailures[account.accountId]?.0 == 429 {
+                self.recentFailures.removeValue(forKey: account.accountId)
+            }
             let previous = self.runtimeBlockedAccounts[account.accountId]
             let stillExhausted = previous?.exhausted == true && (previous?.retryAt ?? .distantPast) > Date()
             self.runtimeBlockedAccounts[account.accountId] = RuntimeBlockedAccount(
                 exhausted: exhausted || stillExhausted,
-                retryAt: stillExhausted ? max(previous?.retryAt ?? retryAt, retryAt) : retryAt
+                retryAt: max(previous?.retryAt ?? retryAt, retryAt)
             )
             if self.lastRoutedAccountID == account.accountId {
                 self.lastRoutedAccountID = nil
@@ -2203,8 +2214,10 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                         var body = Data()
                         do {
                             for try await byte in result.bytes.prefix(16_384) { body.append(byte) }
-                            if let signal = self.accountProtocolSignal(in: String(decoding: body, as: UTF8.self)), signal.exhausted {
-                                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response), exhausted: true)
+                            if let signal = self.accountProtocolSignal(in: String(decoding: body, as: UTF8.self)),
+                               signal.exhausted || signal.retryAt != nil {
+                                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response),
+                                                         exhausted: signal.exhausted)
                             }
                         } catch { /* Preserve normal gateway failover on an unreadable error body. */ }
                     }
@@ -2370,7 +2383,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                   let type = object["type"] as? String, ["response.failed", "error"].contains(type),
                   let signal = self.accountProtocolSignal(in: payload) else { return }
             bindSticky = false
-            self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
+            self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response), exhausted: signal.exhausted)
             self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
             self.noteQuotaInterruption(signal, threadID: stickyKey)
         }
@@ -2391,17 +2404,20 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             }
 
             guard let byte = nextByte else { break }
-            if isEventStream && bindSticky {
-                if event.count < 1024 * 1024 { event.append(byte) } else { overflow = true }
+            let eventEnded = isEventStream && byte == 10 && blank
+            if isEventStream {
+                if bindSticky {
+                    if event.count < 1024 * 1024 { event.append(byte) } else { overflow = true }
+                    if eventEnded { inspectEvent() }
+                }
                 if byte == 10 {
-                    if blank { inspectEvent() }
                     blank = true
                 } else if byte != 13 { blank = false }
             }
             buffer.append(byte)
             if didSendHeaders == false {
                 // 预读只在事件边界或达到上限时解析，避免逐字节重复复制大型 JSON。
-                if buffer.count < 64 * 1024 && (!isEventStream || byte != 10) { continue }
+                if buffer.count < 64 * 1024 && !eventEnded { continue }
                 switch self.protocolPreviewDecision(
                     buffer: buffer,
                     isEventStream: isEventStream,
@@ -2414,7 +2430,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     try await self.send(Data(headers.utf8), on: connection)
                     didSendHeaders = true
                 case .accountSignal(let signal):
-                    self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
+                    self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response), exhausted: signal.exhausted)
                     self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                     if allowInBandFailover {
                         return .accountSignal(signal)
@@ -2426,7 +2442,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     didSendHeaders = true
                 }
             }
-            if buffer.count >= 8192 {
+            // 已决定转发后立即发送完整 SSE 事件，短回复无需等到连接关闭。
+            if eventEnded || buffer.count >= 8192 {
                 didAttemptDownstreamWrite = true
                 try await self.send(buffer, on: connection)
                 buffer.removeAll(keepingCapacity: true)
@@ -2445,7 +2462,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 try await self.send(Data(headers.utf8), on: connection)
                 didSendHeaders = true
             case .accountSignal(let signal):
-                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
+                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: result.response), exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                 if allowInBandFailover {
                     return .accountSignal(signal)
@@ -3516,7 +3533,7 @@ extension OpenAIAccountGatewayService {
             if case .accountSignal(let signal) = self.protocolPreviewDecision(
                 buffer: body, isEventStream: response.mimeType == "text/event-stream", isFinal: true
             ) {
-                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt, exhausted: signal.exhausted)
+                self.runtimeBlockAccount(account, suggestedRetryAt: signal.retryAt ?? self.retryAt(from: response), exhausted: signal.exhausted)
                 self.clearBinding(stickyKey: stickyKey, accountID: account.accountId)
                 if allowInBandFailover {
                     return .retryNextCandidate
