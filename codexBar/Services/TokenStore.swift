@@ -1535,6 +1535,24 @@ final class TokenStore: ObservableObject {
         self.accounts.first(where: { $0.accountId == accountID })
     }
 
+    var idlePoolBinding: OpenAIAggregateStickyBindingSnapshot? {
+        guard isOfficialPoolSelected, resolvedRoute?.routesOpenAITargetThroughGateway == true,
+              aggregateGatewayLeaseProcessIDs.isEmpty,
+              let latest = openAIAccountGatewayService.stickyBindingsSnapshot().first,
+              !gatewayTraffic.active.contains(latest.accountID),
+              Date().timeIntervalSince(latest.updatedAt) > CodexThreadRuntimeStore.defaultRecentActivityWindow else { return nil }
+        return latest
+    }
+
+    func releaseCompletedBinding(_ binding: OpenAIAggregateStickyBindingSnapshot, turn: String) async -> Bool {
+        let root = CodexPaths.codexRoot
+        let confirmed = await Task.detached(priority: .userInitiated) {
+            CodexQuotaResumeObservationStore(codexRootURL: root).completedBindingTurn(binding)
+        }.value
+        guard confirmed == turn, idlePoolBinding == binding else { return false }
+        return openAIAccountGatewayService.clearStickyBinding(ifUnchanged: binding)
+    }
+
     func openAIRuntimeRouteSnapshot(
         runningThreadAttribution: OpenAIRunningThreadAttribution,
         now: Date = Date()

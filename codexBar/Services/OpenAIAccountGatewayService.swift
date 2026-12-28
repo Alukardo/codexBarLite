@@ -37,6 +37,7 @@ protocol OpenAIAccountGatewayControlling: AnyObject {
     func taskBindings() -> [String: String]
     func stickyBindingsSnapshot() -> [OpenAIAggregateStickyBindingSnapshot]
     @discardableResult func clearStickyBinding(threadID: String) -> Bool
+    func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool
 }
 
 nonisolated struct GatewayTraffic: Equatable, Sendable {
@@ -59,6 +60,10 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
 }
 
 extension OpenAIAccountGatewayControlling {
+    func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool {
+        guard stickyBindingsSnapshot().first == binding else { return false }
+        return clearStickyBinding(threadID: binding.threadID)
+    }
     func trafficSnapshot() -> GatewayTraffic { GatewayTraffic() }
     func taskBindings() -> [String: String] {
         Dictionary(stickyBindingsSnapshot().map { ($0.threadID, $0.accountID) }, uniquingKeysWith: { first, _ in first })
@@ -1224,6 +1229,19 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     func clearStickyBinding(threadID: String) -> Bool {
         self.stateQueue.sync {
             self.stickyBindings.removeValue(forKey: threadID) != nil
+        }
+    }
+
+    func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool {
+        stateQueue.sync {
+            guard let current = stickyBindings[binding.threadID],
+                  current.updatedAt == binding.updatedAt, current.accountID == binding.accountID,
+                  !stickyBindings.values.contains(where: { $0.updatedAt > current.updatedAt }),
+                  trafficCounts[binding.accountID] == nil,
+                  !pendingSockets.values.contains(where: { $0.account == binding.accountID }),
+                  !pendingRoutes.values.contains(where: { $0.key == binding.threadID }) else { return false }
+            stickyBindings.removeValue(forKey: binding.threadID)
+            return true
         }
     }
 

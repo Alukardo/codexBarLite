@@ -47,6 +47,20 @@ final class CodexQuotaResumeObservationStoreTests: XCTestCase {
         }
     }
 
+    func testUnbindRequiresConfirmedCompletionAndEmptyQueue() throws {
+        let f = try fixture()
+        let binding = OpenAIAggregateStickyBindingSnapshot(threadID: f.threadID + ":0", accountID: "A",
+                                                         updatedAt: f.now.addingTimeInterval(-10))
+        try f.writeTurn(status: "inProgress", completed: false)
+        XCTAssertNil(f.store.completedBindingTurn(binding))
+        try f.writeTurn(status: "failed", errorCode: "usage_limit_exceeded")
+        XCTAssertNil(f.store.completedBindingTurn(binding))
+        try f.writeTurn(status: "completed")
+        XCTAssertEqual(f.store.completedBindingTurn(binding), "turn-1")
+        try f.queueMessage()
+        XCTAssertNil(f.store.completedBindingTurn(binding))
+    }
+
     func testStructuredQuotaFailureUsesCurrentProjectionAndLeavesSourcesUnchanged() throws {
         let fixture = try self.fixture()
         try fixture.writeTurn(status: "failed", errorCode: "usageLimitExceeded")

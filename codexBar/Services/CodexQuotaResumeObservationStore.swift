@@ -99,6 +99,17 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         return UUID(uuidString: String(parts[0]))?.uuidString.lowercased()
     }
 
+    // 静默不代表结束。只允许解除与同一已完成轮次对应的绑定。
+    func completedBindingTurn(_ binding: OpenAIAggregateStickyBindingSnapshot) -> String? {
+        guard let id = Self.threadUUID(binding.threadID),
+              let value = try? observation(threadID: id),
+              value.isCurrent, value.unavailableReason == nil, value.queuedMessageCount == 0,
+              value.phase == .completed, let ended = value.completedAt,
+              ended.timeIntervalSince1970 >= floor(binding.updatedAt.timeIntervalSince1970),
+              let turn = value.turnID, !turn.isEmpty else { return nil }
+        return turn
+    }
+
     // 按线程索引读取最新轮次。无需扫描对话正文或工具结果，也不依赖最近五秒的日志。
     func runningPoolAccounts(bindings: [String: String], history: [OpenAIAggregateRouteRecord]) throws -> Set<String> {
         var previous: [String: OpenAIAggregateRouteRecord] = [:]

@@ -555,7 +555,12 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         )
 
         XCTAssertEqual(service.stickyBindingsSnapshot().map(\.threadID), ["thread-sticky-clear"])
-        XCTAssertTrue(service.clearStickyBinding(threadID: "thread-sticky-clear"))
+        let first = try XCTUnwrap(service.stickyBindingsSnapshot().first)
+        _ = try await self.postToGateway(service: service, stickyKey: first.threadID,
+                                         body: #"{"model":"gpt-5.5","input":[]}"#)
+        XCTAssertFalse(service.clearStickyBinding(ifUnchanged: first))
+        let refreshed = try XCTUnwrap(service.stickyBindingsSnapshot().first)
+        XCTAssertTrue(service.clearStickyBinding(ifUnchanged: refreshed))
         XCTAssertTrue(service.stickyBindingsSnapshot().isEmpty)
         XCTAssertEqual(routeJournalStore.routeHistory().map(\.threadID), ["thread-sticky-clear"])
     }

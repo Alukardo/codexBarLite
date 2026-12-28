@@ -239,6 +239,8 @@ struct MenuBarView: View {
     @State private var observedFailures: [CodexBarHybridTargetSelection: (status: Int, expires: Date)] = [:]
     @AppStorage(DesktopRouteSnapshot.reminderKey) private var remindAfterSwitch = true
     @State private var routeCounts = RouteObservation()
+    @State private var completedBinding: (binding: OpenAIAggregateStickyBindingSnapshot, turn: String)?
+    @State private var releaseFeedback: String?
     @State private var isResetCreditsExpanded = false
     @State private var switchFeedback: OpenAIStatusBannerPresentation?
     @State private var pendingResetCredit: RateLimitResetCreditItem?
@@ -292,28 +294,6 @@ struct MenuBarView: View {
         self.runningThreadAttribution.summary
     }
 
-    private var openAIRuntimeRouteSnapshot: OpenAIRuntimeRouteSnapshot {
-        self.store.openAIRuntimeRouteSnapshot(
-            runningThreadAttribution: self.runningThreadAttribution,
-            now: self.now
-        )
-    }
-
-    private var switchTargetAccount: TokenAccount? {
-        if let selectedAccountID = self.store.config.openAI.switchModeSelection?.accountId,
-           let account = self.store.oauthAccount(accountID: selectedAccountID) {
-            return account
-        }
-        return self.store.activeAccount()
-    }
-
-    private var latestRoutedAccount: TokenAccount? {
-        guard let accountID = self.openAIRuntimeRouteSnapshot.latestRoutedAccountID else {
-            return nil
-        }
-        return self.store.oauthAccount(accountID: accountID)
-    }
-
     private func reportSwitchFailure(_ error: Error) {
         let message: String
         if case TokenStoreError.desktopStillRunning = error {
@@ -326,15 +306,6 @@ struct MenuBarView: View {
         switchFeedback = OpenAIStatusBannerPresentation(
             title: L.zh ? "切换未完成" : "Switch not completed",
             message: message, actionTitle: nil, tone: .warning
-        )
-    }
-
-    private var runtimeRouteBanner: OpenAIStatusBannerPresentation? {
-        OpenAIAccountPresentation.runtimeRouteBanner(
-            snapshot: self.openAIRuntimeRouteSnapshot,
-            latestRoutedAccount: self.latestRoutedAccount,
-            switchTargetAccount: self.switchTargetAccount,
-            preferences: self.preferences
         )
     }
 
@@ -669,15 +640,6 @@ struct MenuBarView: View {
             || self.requestRouteSummary != nil
             || (self.store.activeProvider != nil && self.store.activeProviderAccount != nil) {
             VStack(alignment: .leading, spacing: 10) {
-                if store.routeFileMismatch {
-                    Text(L.zh ? "请核对 Codex 的登录身份、请求目标和默认模型，当前配置不匹配或无法读取。"
-                              : "Check the Codex login, target and default model. The configuration differs or cannot be read.")
-                        .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if let issue = store.routeIssue {
-                    Text(issue).font(MenuSurface.font(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                }
                 if let pending = store.pendingDesktopRoute, let route = store.resolvedRoute {
                     pendingRouteSummary(pending, route: route)
                 } else if let route = store.resolvedRoute, route.targetProvider.kind != .openAIOAuth {
@@ -688,28 +650,8 @@ struct MenuBarView: View {
                     Text((L.zh ? "请求目标 · " : "Target · ") + target)
                         .font(MenuSurface.font(size: 11, weight: .semibold)).lineLimit(1)
                 }
-                if store.pendingDesktopRoute == nil, store.resolvedRoute?.targetProvider.kind == .openAIOAuth,
-                   routeCounts.available && routeCounts.other > 0 {
-                    Text(L.zh ? "近 5 分钟检测到其他地址的请求，请核对旧会话和独立客户端。"
-                              : "Other endpoints seen in the last 5 min. Check older sessions and other clients.")
-                        .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if store.legacyPoolActive && remindAfterSwitch && store.pendingDesktopRoute == nil {
-                    Text(L.zh ? "自动调度已关闭。旧连接仍保留账号池，请重启 Codex 刷新状态。"
-                              : "Auto routing is off. Old connections retain pool access. Restart Codex to refresh.")
-                        .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                if isAutomatic { poolRouteSummary }
+                self.routeSystemStatus
                 self.codexRouteControls
-                if store.resolvedRoute?.routesOpenAITargetThroughGateway == true,
-                   let recent = gatewayTraffic.lastRequest, recent.time >= store.routeChangedAt,
-                   recent.model != store.activeModel {
-                    Text((L.zh ? "网关最近请求 · " : "Latest gateway request · ") + recent.model)
-                        .font(MenuSurface.font(size: 10)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -1013,35 +955,23 @@ struct MenuBarView: View {
                 self.resetCreditsMissingDetailNotice(count: self.resetCreditTotalAvailableCount)
             }
 
-            if !self.store.accounts.isEmpty,
-               self.store.config.openAI.showsQuotaWindowStart || runtimeRouteBanner?.actionTitle != nil {
+            if !store.accounts.isEmpty, store.config.openAI.showsQuotaWindowStart {
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    if self.store.config.openAI.showsQuotaWindowStart {
-                        if self.isAligningQuota {
-                            ProgressView().controlSize(.mini)
-                        }
-                        Button {
-                            Task { await self.alignQuotaWindows() }
-                        } label: {
-                            Text(self.alignQuotaRowTitle).lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                        .font(MenuSurface.font(size: 10, weight: .medium))
-                        .foregroundStyle(self.alignQuotaRowColor)
-                        .disabled(self.isAligningQuota)
-                        .help(L.alignQuotaHint)
-                        .accessibilityIdentifier("codexbar.align-quota-button")
+                    if self.isAligningQuota {
+                        ProgressView().controlSize(.mini)
                     }
-                    if let runtimeRouteBanner, let actionTitle = runtimeRouteBanner.actionTitle {
-                        Button(actionTitle) {
-                            self.clearStaleAggregateStickyIfNeeded()
-                        }
-                        .buttonStyle(.borderless)
-                        .font(MenuSurface.font(size: 10, weight: .medium))
-                        .foregroundColor(runtimeRouteBanner.tone == .warning ? .orange : .secondary)
-                        .help(L.aggregateRuntimeClearStaleStickyHint)
+                    Button {
+                        Task { await self.alignQuotaWindows() }
+                    } label: {
+                        Text(self.alignQuotaRowTitle).lineLimit(1)
                     }
+                    .buttonStyle(.plain)
+                    .font(MenuSurface.font(size: 10, weight: .medium))
+                    .foregroundStyle(self.alignQuotaRowColor)
+                    .disabled(self.isAligningQuota)
+                    .help(L.alignQuotaHint)
+                    .accessibilityIdentifier("codexbar.align-quota-button")
                 }
                 .padding(.horizontal, 10)
             }
@@ -1893,6 +1823,73 @@ struct MenuBarView: View {
         store.aggregateRoutedAccountID ?? savedPoolAccountID
     }
 
+    @ViewBuilder
+    private var routeSystemStatus: some View {
+        if isAutomatic {
+            HStack(spacing: 8) {
+                poolRouteSummary
+                Spacer(minLength: 0)
+                if let releaseFeedback {
+                    Text(releaseFeedback)
+                        .font(MenuSurface.font(size: 10))
+                        .foregroundStyle(.secondary)
+                        .task {
+                            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                            self.releaseFeedback = nil
+                        }
+                } else if let candidate = completedBinding, gatewayTraffic.active.isEmpty,
+                          candidate.binding.accountID == recentPoolID {
+                    Button(L.zh ? "解除绑定" : "Unbind") {
+                        completedBinding = nil
+                        Task {
+                            let released = await store.releaseCompletedBinding(candidate.binding, turn: candidate.turn)
+                            guard isPanelVisible else { return }
+                            releaseFeedback = released
+                                ? (L.zh ? "已解除" : "Unbound")
+                                : (L.zh ? "状态已变，未解除" : "Changed, not cleared")
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .fixedSize()
+                    .help(L.zh ? "解除最近已完成会话的账号绑定，下次请求重新选择账号。保留会话历史。"
+                               : "Unbind the last completed session. Its next request will be routed again. History is preserved.")
+                    .accessibilityIdentifier("codexbar.route.unbind")
+                }
+            }
+            .frame(minHeight: 20)
+        }
+        if store.routeFileMismatch {
+            Text(L.zh ? "请核对 Codex 的登录身份、请求目标和默认模型，当前配置不匹配或无法读取。"
+                      : "Check the Codex login, target and default model. The configuration differs or cannot be read.")
+                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let issue = store.routeIssue {
+            Text(issue).font(MenuSurface.font(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+        }
+        if store.pendingDesktopRoute == nil, store.resolvedRoute?.targetProvider.kind == .openAIOAuth,
+           routeCounts.available && routeCounts.other > 0 {
+            Text(L.zh ? "近 5 分钟检测到其他地址的请求，请核对旧会话和独立客户端。"
+                      : "Other endpoints seen in the last 5 min. Check older sessions and other clients.")
+                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if store.legacyPoolActive && remindAfterSwitch && store.pendingDesktopRoute == nil {
+            Text(L.zh ? "自动调度已关闭。旧连接仍保留账号池，请重启 Codex 刷新状态。"
+                      : "Auto routing is off. Old connections retain pool access. Restart Codex to refresh.")
+                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if store.resolvedRoute?.routesOpenAITargetThroughGateway == true,
+           let recent = gatewayTraffic.lastRequest, recent.time >= store.routeChangedAt,
+           recent.model != store.activeModel {
+            Text((L.zh ? "网关最近请求 · " : "Latest gateway request · ") + recent.model)
+                .font(MenuSurface.font(size: 10)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
     private var poolRouteSummary: some View {
         let active = store.accounts.filter { gatewayTraffic.active.contains($0.accountId) }
         let recent = store.accounts.first { $0.accountId == recentPoolID }
@@ -1913,8 +1910,9 @@ struct MenuBarView: View {
         return Text(summary)
             .font(MenuSurface.font(size: 11, weight: .medium))
             .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
-            .fixedSize(horizontal: false, vertical: true)
-            .help(L.zh ? "显示正在执行任务的账号，包括执行工具和等待结果的阶段。" : "Includes running tasks while tools execute or wait for results.")
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .help(summary)
             .accessibilityIdentifier("codexbar.pool.route")
     }
 
@@ -1999,12 +1997,21 @@ struct MenuBarView: View {
             store.verifySavedRoute()
             let db = CodexPaths.logsSQLiteURL
             let since = max(start, Date().addingTimeInterval(-300))
-            let sample = await Task.detached(priority: .utility) {
-                RouteObservation.readSample(dbURL: db, since: since, direct: direct, bridge: bridge, previous: previousURL)
+            let candidate = isAutomatic ? store.idlePoolBinding : nil
+            let root = CodexPaths.codexRoot
+            let (sample, turn) = await Task.detached(priority: .utility) {
+                let observation = RouteObservation.readSample(dbURL: db, since: since, direct: direct, bridge: bridge, previous: previousURL)
+                let turn = candidate.flatMap { CodexQuotaResumeObservationStore(codexRootURL: root).completedBindingTurn($0) }
+                return (observation, turn)
             }.value
             guard !Task.isCancelled, store.routeChangedAt == start else { return }
             store.refreshDesktopRoute()
             guard store.routeChangedAt == start else { return }
+            if let candidate, let turn, store.idlePoolBinding == candidate {
+                completedBinding = (candidate, turn)
+            } else {
+                completedBinding = nil
+            }
             routeCounts = sample.counts
             if pending == nil, !route.routesOpenAITargetThroughGateway, !store.routeFileMismatch, let code = sample.latestStatus {
                 if code >= 400 {
@@ -2015,13 +2022,6 @@ struct MenuBarView: View {
             }
             try? await Task.sleep(for: .seconds(5))
         }
-    }
-
-    private func clearStaleAggregateStickyIfNeeded() {
-        let snapshot = self.openAIRuntimeRouteSnapshot
-        guard self.store.clearStaleAggregateSticky(using: snapshot) else { return }
-        self.clearError()
-        self.refreshRunningThreadAttribution()
     }
 
     private func activeProviderSummaryTitle(
@@ -2309,6 +2309,8 @@ struct MenuBarView: View {
 
     private func handleMenuPresentationClosed() {
         indicator.stop()
+        completedBinding = nil
+        releaseFeedback = nil
         isPanelVisible = false
         switchFeedback = nil
         runningThreadRefreshController.reset()
