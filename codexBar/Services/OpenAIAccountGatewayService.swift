@@ -781,6 +781,7 @@ enum OpenAIAccountGatewayQuotaReserveError: Error, LocalizedError, Equatable {
 }
 
 private struct StickyBinding {
+    let receivedAt: ContinuousClock.Instant
     let accountID: String
     let updatedAt: Date
 }
@@ -822,6 +823,7 @@ private struct OpenAIAccountGatewayPreBytePOSTFailure: Error {
 }
 
 struct ParsedGatewayRequest {
+    var receivedAt = ContinuousClock.now
     let method: String
     let path: String
     let headers: [String: String]
@@ -956,6 +958,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         let responseID: String
         let count: Int
         let digest: SHA256.Digest
+        let receivedAt: ContinuousClock.Instant
         let time = Date()
     }
     private var historyProofs: [String: HistoryProof] = [:]
@@ -975,12 +978,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
               let input = body["input"] as? [Any], !input.isEmpty,
               let digest = Self.historyDigest(input + output) else { return }
         stateQueue.sync {
+            guard canCommitRouteLocked(account, key: key, receivedAt: request.receivedAt),
+                  historyProofs[key].map({ $0.receivedAt <= request.receivedAt }) ?? true else { return }
             if historyProofs.count >= 128, historyProofs[key] == nil,
                let oldest = historyProofs.min(by: { $0.value.time < $1.value.time })?.key {
                 historyProofs.removeValue(forKey: oldest)
             }
             historyProofs[key] = HistoryProof(account: account, responseID: id,
-                                              count: input.count + output.count, digest: digest)
+                                              count: input.count + output.count, digest: digest, receivedAt: request.receivedAt)
         }
     }
 
@@ -996,7 +1001,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
               Self.historyDigest(Array(input.prefix(proof.count))) == proof.digest else { return request }
         body.removeValue(forKey: "previous_response_id")
         guard let data = try? JSONSerialization.data(withJSONObject: body) else { return request }
-        return ParsedGatewayRequest(method: request.method, path: request.path, headers: request.headers, body: data)
+        return ParsedGatewayRequest(receivedAt: request.receivedAt, method: request.method, path: request.path, headers: request.headers, body: data)
     }
 
     private var lastRequest: GatewayTraffic.Request?
@@ -1351,7 +1356,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         do {
             // 上游通常要等客户端发出 response.create。先完成握手，避免两端互等首帧。
             let established = try await self.establishUpstreamWebSocket(request: request, stickyKey: stickyKey)
-            self.bind(stickyKey: stickyKey, accountID: established.account.accountId)
+            self.bind(stickyKey: stickyKey, accountID: established.account.accountId, receivedAt: request.receivedAt)
             let response = self.makeWebSocketHandshakeResponse(
                 for: secKey,
                 selectedProtocol: established.selectedProtocol
@@ -1464,10 +1469,19 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         return ordered
     }
 
-    private func bind(stickyKey: String?, accountID: String) {
+    // 迟到的响应仍交给原调用方，但不得撤销已完成的换号或恢复已失效的绑定。
+    private func canCommitRouteLocked(_ accountID: String, key: String?, receivedAt: ContinuousClock.Instant) -> Bool {
+        guard accounts.contains(where: { $0.accountId == accountID }),
+              (runtimeBlockedAccounts[accountID]?.retryAt ?? .distantPast) <= Date() else { return false }
+        if let key, let bound = stickyBindings[key], bound.receivedAt > receivedAt { return false }
+        return true
+    }
+
+    private func bind(stickyKey: String?, accountID: String, receivedAt: ContinuousClock.Instant = .now) {
         var routeChanged = false
         var shouldRecordRoute = false
         self.stateQueue.sync {
+            guard canCommitRouteLocked(accountID, key: stickyKey, receivedAt: receivedAt) else { return }
             // A sticky thread can fail over to the same account another thread just used.
             if let base = self.accounts.first(where: { $0.isActive }),
                self.runtimeBlockedAccounts[base.accountId]?.exhausted == true {
@@ -1482,6 +1496,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     shouldRecordRoute = true
                 }
                 self.stickyBindings[stickyKey] = StickyBinding(
+                    receivedAt: receivedAt,
                     accountID: accountID,
                     updatedAt: Date()
                 )
@@ -2241,7 +2256,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                             usedStickyContextRecovery: usedStickyContextRecovery,
                             allowsBinding: bindSticky
                         ) {
-                            self.bind(stickyKey: stickyKey, accountID: account.accountId)
+                            self.bind(stickyKey: stickyKey, accountID: account.accountId, receivedAt: request.receivedAt)
                         }
                         return success
                     case .retryNextCandidate:
@@ -2346,6 +2361,10 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         )
     }
 
+    private static let errorMarker = Data(#""error""#.utf8)
+    private static let failedMarker = Data("response.failed".utf8)
+    private static let completedMarker = Data("response.completed".utf8)
+
     private func stream(
         result: (response: HTTPURLResponse, bytes: URLSession.AsyncBytes),
         request: ParsedGatewayRequest?,
@@ -2371,6 +2390,10 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         func inspectEvent() {
             defer { event.removeAll(keepingCapacity: true); overflow = false }
             guard bindSticky, !overflow, !event.isEmpty else { return }
+            // 普通流式增量只需转发，跳过逐行分割、去空白和 JSON 解析。
+            guard event.range(of: Self.errorMarker) != nil ||
+                  event.range(of: Self.failedMarker) != nil ||
+                  event.range(of: Self.completedMarker) != nil else { return }
             let payload = self.ssePayload(from: String(decoding: event, as: UTF8.self))
             if let request, result.response.statusCode == 200, payload.contains("response.completed"),
                let object = self.jsonObject(from: payload), object["type"] as? String == "response.completed",
