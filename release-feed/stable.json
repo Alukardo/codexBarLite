@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.5",
-    "publishedAt": "2026-12-28T17:08:42Z",
-    "summary": "修复额度恢复延迟和并发请求覆盖账号绑定，缩短流式首段等待，增加默认模型配置核对",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.5",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.5",
+    "version": "1.0.6",
+    "publishedAt": "2026-12-28T18:06:13Z",
+    "summary": "自动调度按活跃任务显示绿灯，手动模式标记选中账号，精简状态提示和更新下载入口",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.6",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.6",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.5/codexBarLite-1.0.5-macOS-arm64.dmg",
-        "sha256": "26037dc3c474a8553b5f9cef3a03a693b5215649988e0b34dff97badba1289d7"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.6/codexBarLite-1.0.6-macOS-arm64.dmg",
+        "sha256": "09ac73e83efcea1436d1317e426455f741cb26067534b5e4b11239eebc1ab42e"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.5/codexBarLite-1.0.5-macOS-arm64.zip",
-        "sha256": "39695f227de28033e5c9338c599f3f0b37c9e8bdc2cd66a9d3293b4eb6f62861"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.6/codexBarLite-1.0.6-macOS-arm64.zip",
+        "sha256": "756e2bb4059b7c8b40299403b9bed95ceb911c19493c90deb57a6629b57eb814"
       }
     ]
   }
