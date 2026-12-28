@@ -283,7 +283,7 @@ struct MenuBarView: View {
     private var groupedAccounts: [OpenAIAccountGroup] {
         OpenAIAccountListLayout.groupedAccounts(
             from: store.accounts,
-            summary: self.runningThreadSummary,
+            summary: isAutomatic ? .empty : self.runningThreadSummary,
             quotaSortSettings: self.store.config.openAI.quotaSort,
             preferredAccountOrder: self.store.config.openAI.preferredDisplayAccountOrder,
             highlightActiveAccount: false

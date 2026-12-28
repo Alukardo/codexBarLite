@@ -262,8 +262,8 @@ enum L {
     static var quotaSortSettingsTitle: String { zh ? "用量排序参数" : "Quota Sort Parameters" }
     static var quotaSortSettingsHint: String {
         zh
-            ? "排序仍按用量规则计算，正在使用和运行中的账号优先。这里仅调整套餐权重换算：默认 free=1、plus=10、pro=plus×10（可调 5 到 30）、team=plus×1.5。"
-            : "Sorting still follows quota usage rules, with active and running accounts first. These controls only adjust plan weighting: by default free=1, plus=10, pro=plus×10 (adjustable from 5 to 30), and team=plus×1.5."
+            ? "按用量排序时，优先选择加权剩余额度较多的账号。默认 free=1、plus=10、pro=plus×10（可调 5 到 30）、team=plus×1.5。"
+            : "Quota sorting favors accounts with more weighted quota remaining. Defaults: free=1, plus=10, pro=plus×10 (adjustable from 5 to 30), team=plus×1.5."
     }
     static var modelPricingSectionTitle: String { zh ? "历史模型价格" : "Historical Model Pricing" }
     static var modelPricingSectionHint: String {
@@ -348,7 +348,7 @@ enum L {
     }
     static var remoteConnectionAccountTitle: String { zh ? "固定登录身份" : "Pinned login" }
     static var remoteConnectionAccountHint: String {
-        zh ? "不固定时，手动模式使用所选官方账号登录，中转站保留现有登录。自动调度下，新会话优先使用登录账号，已有会话沿用可用的绑定账号。额度耗尽或达到预留线时，登录随基础账号切换。新增身份需选择并保存才能固定。GPT Reserve 使用所选官方账号。" : "Without a pin, new pool sessions prefer the login account. Existing sessions keep usable bindings. The login changes at exhaustion or the reserve threshold. Manual mode uses the selected OpenAI login. Relays keep the existing login. To pin a new identity, select it and save. Requests follow Limits. GPT Reserve always uses the selected OpenAI account."
+        zh ? "不固定时，手动模式使用所选官方账号登录，中转站保留现有登录。自动调度下，按账号排序选择请求账号。额度耗尽或达到预留线时，登录随基础账号切换。新增身份需选择并保存才能固定。GPT Reserve 使用所选官方账号。" : "The pool selects request accounts by the configured order. The login changes at exhaustion or the reserve threshold. Manual mode uses the selected OpenAI login. Relays keep the existing login. To pin a new identity, select it and save. Requests follow Limits. GPT Reserve always uses the selected OpenAI account."
     }
     static var remoteConnectionAccountDisabled: String { zh ? "不固定 OAuth 身份" : "Do Not Pin OAuth Identity" }
     static var remoteConnectionAccountEmpty: String {
@@ -404,8 +404,8 @@ enum L {
     static var accountOrderingModeTitle: String { zh ? "账号排序方式" : "Account Ordering" }
     static var accountOrderingModeHint: String {
         zh
-            ? "可在“按用量排序”和“按手动顺序”之间切换。只有切到手动顺序时，下面的手动排序才会影响主菜单展示。"
-            : "Switch between quota-based sorting and manual order. The manual list below only affects the main menu when manual order is selected."
+            ? "自动调度在新会话和下一轮用户消息时优先选择排在前面的可用账号。同一轮内，原账号可用时保持不变。"
+            : "New chats and new user turns prefer the first available account. Each turn keeps its account while available."
     }
     static var accountOrderingModeQuotaSort: String { zh ? "按用量排序" : "Sort by Quota" }
     static var accountOrderingModeQuotaSortHint: String {
@@ -413,12 +413,12 @@ enum L {
     }
     static var accountOrderingModeManual: String { zh ? "按手动顺序" : "Manual Order" }
     static var accountOrderingModeManualHint: String {
-        zh ? "按你保存的手动顺序展示；active / running 账号仍会临时浮顶。" : "Use your saved manual order for display; active and running accounts still float to the top temporarily."
+        zh ? "按保存的顺序依次选择，跳过不可用的账号。" : "Use the saved order and skip unavailable accounts."
     }
     static var accountOrderHint: String {
         zh
-            ? "这里定义手动顺序。只有在上方选了“按手动顺序”后它才生效；active / running 账号仍会临时浮顶。"
-            : "This defines the manual order. It only takes effect when \"Manual Order\" is selected above, and active/running accounts still float to the top."
+            ? "把优先使用的账号上移。选择“按手动顺序”并保存后生效。"
+            : "Move preferred accounts up. Select Manual Order and save to apply."
     }
     static var accountOrderInactiveHint: String {
         zh ? "当前按用量排序；你仍可预先调整手动顺序，等切到“按手动顺序”后再生效。" : "Quota sorting is currently active. You can still prepare the manual order below, and it will apply once you switch to Manual Order."

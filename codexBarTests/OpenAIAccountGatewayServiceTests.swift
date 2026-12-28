@@ -117,10 +117,26 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             }
             return result.statusCode
         }
+        // 手动顺序先选 C。切回用量排序后，工具结果仍走 C，下一条用户消息再选 A。
+        func order(_ mode: CodexBarOpenAIAccountOrderingMode) throws {
+            try store.saveOpenAIAccountSettings(.init(
+                accountOrder: ["C", "B", "A"], accountUsageMode: .aggregateGateway, accountOrderingMode: mode,
+                manualActivationBehavior: .updateConfigOnly, remoteConnectionAccountID: nil,
+                hybridTargetSelection: nil, reserveActiveAccountQuota: false
+            ))
+        }
+        try order(.manual)
+        _ = try await post("normal")
+        XCTAssertEqual(upstreamServer.requests.last?.headers["chatgpt-account-id"], "C")
+        try order(.quotaSort)
+        _ = try await post("normal")
+        XCTAssertEqual(upstreamServer.requests.last?.headers["chatgpt-account-id"], "C")
+        XCTAssertEqual(store.activeAccount()?.accountId, "A")
         for i in 1...120 {
             history.append(["role":"user","content":"turn-\(i)"])
             let status = try await post(i == 40 ? "history-seed-turn" : i == 41 ? "late-error" : i == 81 ? "stop-B" : "normal")
             XCTAssertEqual(status,200)
+            if i == 1 { XCTAssertEqual(upstreamServer.requests.last?.headers["chatgpt-account-id"], "A") }
             if i == 41 {
                 XCTAssertEqual(service.trafficSnapshot().lastRequest?.model, "gpt-5.5")
                 XCTAssertTrue(service.trafficSnapshot().exhausted.contains("A"))
@@ -1438,14 +1454,14 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             stickyKey: "session-1",
             body: """
             {"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_text","text":"hello"}]}],"service_tier":"priority","max_output_tokens":128,"temperature":0.7,"top_p":0.9,"stream":false}
-            """
+            """, turnID: "same-task"
         )
         let secondResponse = try await self.postToGateway(
             service: service,
             stickyKey: "session-1",
             body: """
             {"model":"gpt-5.5","input":[{"role":"user","content":[{"type":"input_text","text":"again"}]}],"service_tier":"priority","max_output_tokens":64,"temperature":0.2,"top_p":0.5}
-            """
+            """, turnID: "same-task"
         )
 
         XCTAssertEqual(firstResponse.statusCode, 200)
@@ -2861,7 +2877,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
 
         service.updateState(accounts: [active], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway)
         let bound = try await self.postToGateway(
-            service: service, stickyKey: "reserve-sticky", body: #"{"model":"gpt-5.6-sol","input":"ping"}"#
+            service: service, stickyKey: "reserve-sticky", body: #"{"model":"gpt-5.6-sol","input":"ping"}"#, turnID: "same-task"
         )
         XCTAssertEqual(bound.statusCode, 200)
         for enabled in [false, true] {
@@ -2870,7 +2886,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
                 reserveActiveAccountQuota: enabled
             )
             let response = try await self.postToGateway(
-                service: service, stickyKey: "reserve-sticky", body: #"{"model":"gpt-5.6-sol","input":"ping"}"#
+                service: service, stickyKey: "reserve-sticky", body: #"{"model":"gpt-5.6-sol","input":"ping"}"#, turnID: "same-task"
             )
             XCTAssertEqual(response.statusCode, 200)
             XCTAssertEqual(service.currentRoutedAccountIDForTesting(), enabled ? "acct-spare" : "acct-active")
@@ -3952,7 +3968,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let a = primaryQuotaReserveAccount("a", used: 80)
         let b = primaryQuotaReserveAccount("b", used: 10, active: false)
         service.updateState(accounts: [a, b], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
-                            loginPolicy: .init(preferredID: "a"))
+                            loginPolicy: .init(manualOrder: ["a", "b"]))
         let body = #"{"model":"gpt-5.5","input":[{"role":"user","content":"first turn"},{"type":"function_call","call_id":"x","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"x","output":"result"},{"role":"user","content":"continue"}]}"#
         let history = try XCTUnwrap(Self.jsonObject(Data(body.utf8))["input"] as? NSArray)
         let queue = DispatchQueue(label: "test.pool.failover")
@@ -3982,7 +3998,42 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "b")
     }
 
-    func testPoolLoginPrefersNewThreadsAndPreservesContextWhenReservedAccountRotates() async throws {
+    func testQuotaReranksOnNextUserTurnButNotToolResultsOrRetries() async throws {
+        let service = makeService()
+        func publish(_ usedA: Double, _ usedB: Double, manual: [String] = []) {
+            let a = primaryQuotaReserveAccount("a", used: usedA)
+            let b = primaryQuotaReserveAccount("b", used: usedB, active: false)
+            service.updateState(accounts: [a,b], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                                loginPolicy: .init(manualOrder: manual))
+        }
+        MockURLProtocol.handler = { request in
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, Data("{}".utf8))
+        }
+        let first = #"{"input":[{"role":"user","content":"start"}]}"#
+        let tool = #"{"input":[{"role":"user","content":"start"},{"type":"function_call_output","call_id":"t","output":"ok"}]}"#
+        let next = #"{"input":[{"role":"user","content":"start"},{"role":"assistant","content":"ok"},{"role":"user","content":"continue"}]}"#
+        func check(_ body: String, _ turn: String?, _ expected: String, thread: String = "task") async throws {
+            let result = try await postToGateway(service: service, stickyKey: thread, body: body, turnID: turn)
+            XCTAssertEqual(result.statusCode, 200)
+            XCTAssertEqual(service.stickyBindingsSnapshot().first { $0.threadID == thread }?.accountID, expected)
+        }
+        publish(80,10)
+        try await check(first, "one", "b")
+        publish(5,60)
+        try await check(first, "one", "b")
+        try await check(tool, nil, "b")
+        try await check(first, "other", "a", thread: "second")
+        try await check(next, "two", "a")
+        publish(5,60,manual:["b","a"])
+        try await check(tool, "two", "a")
+        try await check(#"{"input":"continue","previous_response_id":"private"}"#, "three", "a")
+        try await check(next, "four", "b")
+        publish(5,100,manual:["b","a"])
+        try await check(tool, "four", "a")
+    }
+
+    func testManualOrderChoosesNewTurnsAndSkipsReservedAccounts() async throws {
         let service = makeService()
         let a = primaryQuotaReserveAccount("a", used: 80)
         let b = primaryQuotaReserveAccount("b", used: 10, active: false)
@@ -3992,7 +4043,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             second.isActive = preferred == "b"
             first.primaryUsedPercent = held.contains("a") ? 95 : 80
             service.updateState(accounts: [first, second], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
-                                reserveActiveAccountQuota: true, loginPolicy: .init(preferredID: preferred, reservedIDs: held))
+                                reserveActiveAccountQuota: true, loginPolicy: .init(manualOrder: [preferred], reservedIDs: held))
         }
         let body = #"{"model":"gpt-5.5","input":[{"role":"user","content":"first turn"},{"type":"function_call","call_id":"call-1","name":"test","arguments":"{}"},{"type":"function_call_output","call_id":"call-1","output":"result"},{"role":"user","content":"continue"}]}"#
         let original = try Self.jsonObject(Data(body.utf8))
@@ -4013,13 +4064,13 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         publish("a")
         try await check("shared", "a")
         publish("b")
-        try await check("shared", "a")
+        try await check("shared", "b")
         try await check("new", "b")
         publish("b", ["a"])
         try await check("shared", "b")
         XCTAssertThrowsError(try service.routedWebSocketPayloadForTesting(Data(#"{"type":"response.create"}"#.utf8), accountID: "a"))
         publish("a")
-        try await check("shared", "b")
+        try await check("shared", "a")
         try await check("later", "a")
     }
 
@@ -4332,7 +4383,8 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         path: String = "/v1/responses",
         stickyKey: String,
         body: String,
-        contentType: String = "application/json"
+        contentType: String = "application/json",
+        turnID: String? = nil
     ) async throws -> (statusCode: Int, body: String) {
         let request = try XCTUnwrap(
             service.parseRequestForTesting(
@@ -4346,7 +4398,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
                         "session_id: \(stickyKey)",
                         "Content-Length: \(Data(body.utf8).count)",
                         "Connection: close",
-                    ],
+                    ] + (turnID.map { ["x-codex-turn-metadata: {\"turn_id\":\"\($0)\"}"] } ?? []),
                     body: body
                 )
             )

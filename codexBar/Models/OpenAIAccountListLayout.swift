@@ -181,6 +181,19 @@ enum OpenAIAccountListLayout {
         return visible
     }
 
+    // 调度使用设置中的基础顺序，忽略界面中的临时置顶和分组。
+    nonisolated static func routingOrder(
+        _ accounts: [TokenAccount],
+        quotaSortSettings: CodexBarOpenAISettings.QuotaSortSettings,
+        manualOrder: [String]
+    ) -> [TokenAccount] {
+        let ranks = preferredAccountRanks(from: manualOrder)
+        return accounts.sorted {
+            preferredOrderPrecedes($0, $1, preferredRanks: ranks)
+                ?? accountPrecedes($0, $1, quotaSortSettings: quotaSortSettings)
+        }
+    }
+
     nonisolated static func accountPrecedes(
         _ lhs: TokenAccount,
         _ rhs: TokenAccount,
@@ -347,7 +360,7 @@ enum OpenAIAccountListLayout {
     }
 
     nonisolated private static func preferredAccountRanks(from preferredAccountOrder: [String]) -> [String: Int] {
-        Dictionary(uniqueKeysWithValues: preferredAccountOrder.enumerated().map { ($0.element, $0.offset) })
+        Dictionary(preferredAccountOrder.enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { first, _ in first })
     }
 
     nonisolated private static func groupKey(for account: TokenAccount) -> String {

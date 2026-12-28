@@ -632,9 +632,9 @@ final class TokenStore: ObservableObject {
             )
         }
         let routed = traffic.exhausted.contains(base.accountId) ? openAIAccountGatewayService.currentRoutedAccountID() : nil
-        guard let next = eligible.first(where: { $0.accountId == routed }) ?? eligible.min(by: {
-            OpenAIAccountListLayout.accountPrecedes($0, $1, quotaSortSettings: config.openAI.quotaSort)
-        }) else { return }
+        guard let next = eligible.first(where: { $0.accountId == routed }) ?? OpenAIAccountListLayout.routingOrder(
+            eligible, quotaSortSettings: config.openAI.quotaSort, manualOrder: config.openAI.preferredDisplayAccountOrder
+        ).first else { return }
         do {
             try activate(next, reason: exhausted ? .autoExhausted : .autoThreshold, automatic: true, forced: exhausted)
         } catch {
@@ -1730,8 +1730,7 @@ final class TokenStore: ObservableObject {
             reserveActiveAccountQuota: self.config.openAI.reserveActiveAccountQuota,
             reserveActiveAccountQuotaPercent: self.config.openAI.reserveActiveAccountQuotaPercent,
             loginPolicy: PoolLoginPolicy(
-                preferredID: isOfficialPoolSelected && config.openAI.remoteConnectionAccountID == nil &&
-                    route?.routesOpenAITargetThroughGateway == true ? route?.authAccount.id : nil,
+                manualOrder: config.openAI.preferredDisplayAccountOrder,
                 reservedIDs: config.openAI.reservedPoolAccountIDs,
                 preferHTTP: isOfficialPoolSelected && config.openAI.webSocketSupportOverride != .enabled
             ),

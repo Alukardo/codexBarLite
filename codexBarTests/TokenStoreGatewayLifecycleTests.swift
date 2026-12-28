@@ -656,7 +656,7 @@ final class TokenStoreGatewayLifecycleTests: CodexBarTestCase {
         store.addOrUpdate(b)
         try store.activate(a)
         try store.setOfficialPoolEnabled(true)
-        XCTAssertEqual(gateway.policy.preferredID, a.accountId)
+        XCTAssertTrue(gateway.policy.manualOrder.isEmpty)
         gateway.currentRoutedAccountIDValue = b.accountId
         gateway.traffic.blocked = [a.accountId]
         func routed() {
@@ -668,7 +668,7 @@ final class TokenStoreGatewayLifecycleTests: CodexBarTestCase {
         gateway.traffic.exhausted = [a.accountId]
         routed()
         XCTAssertEqual(store.activeAccount()?.accountId, b.accountId)
-        XCTAssertEqual(gateway.policy.preferredID, b.accountId)
+        XCTAssertTrue(gateway.policy.manualOrder.isEmpty)
         XCTAssertEqual(try CodexBarConfigStore().load().active.accountId, b.accountId)
         XCTAssertEqual(store.resolvedRoute?.authAccount.id, b.accountId)
         XCTAssertFalse(store.routeFileMismatch)

@@ -12,7 +12,7 @@ extension Notification.Name {
 }
 
 struct PoolLoginPolicy: Equatable {
-    var preferredID: String?
+    var manualOrder: [String] = []
     var reservedIDs: Set<String> = []
     var preferHTTP = false
 }
@@ -791,6 +791,7 @@ enum OpenAIAccountGatewayQuotaReserveError: Error, LocalizedError, Equatable {
 }
 
 private struct StickyBinding {
+    let turnID: String?
     let receivedAt: ContinuousClock.Instant
     let accountID: String
     let updatedAt: Date
@@ -1488,7 +1489,31 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             .first(where: { $0.isEmpty == false })
     }
 
-    private func candidates(for snapshot: OpenAIAccountGatewaySnapshot, stickyKey: String?) -> [TokenAccount] {
+    // 有明确轮次标识时，同一轮重试和工具回传保持绑定。缺少标识时只认末尾用户输入。
+    private func userTurnID(_ request: ParsedGatewayRequest) -> String? {
+        if let id = request.headers["x-codex-turn-id"], !id.isEmpty { return id }
+        if let raw = request.headers["x-codex-turn-metadata"], let info = jsonObject(from: raw),
+           let id = (info["turn_id"] ?? info["turnId"]) as? String, !id.isEmpty { return id }
+        return nil
+    }
+
+    private func startsUserTurn(_ request: ParsedGatewayRequest, turnID: String?, binding: StickyBinding, candidateID: String) -> Bool {
+        if let turnID, turnID == binding.turnID { return false }
+        guard let body = try? JSONSerialization.jsonObject(with: request.body) as? [String: Any],
+              body["conversation"] == nil else { return false }
+        // 跨账号前须能用完整历史替代私有引用。
+        if body["previous_response_id"] is String,
+           completeHistoryRequest(request, account: candidateID).body == request.body { return false }
+        if let input = body["input"] as? String { return !input.isEmpty }
+        guard let last = (body["input"] as? [Any])?.last as? [String: Any],
+              last["role"] as? String == "user" else { return false }
+        return last["type"] == nil || last["type"] as? String == "message"
+    }
+
+    private func candidates(
+        for snapshot: OpenAIAccountGatewaySnapshot, stickyKey: String?,
+        responsesRequest: ParsedGatewayRequest? = nil, turnID: String? = nil
+    ) -> [TokenAccount] {
         let now = Date()
         let usable = snapshot.accounts.filter {
             $0.isAvailableForNextUseRouting &&
@@ -1498,23 +1523,18 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         guard snapshot.accountUsageMode == .aggregateGateway else {
             return usable.filter(\.isActive)
         }
-        var ordered = usable.sorted {
-            OpenAIAccountListLayout.accountPrecedes(
-                $0,
-                $1,
-                quotaSortSettings: snapshot.quotaSortSettings
-            )
+        var ordered = OpenAIAccountListLayout.routingOrder(
+            usable, quotaSortSettings: snapshot.quotaSortSettings, manualOrder: snapshot.loginPolicy.manualOrder
+        )
+        if let stickyKey, let binding = snapshot.stickyBindings[stickyKey],
+           let index = ordered.firstIndex(where: { $0.accountId == binding.accountID }), index > 0 {
+            if let request = responsesRequest,
+               startsUserTurn(request, turnID: turnID, binding: binding, candidateID: ordered[0].accountId) {
+                return ordered
+            }
+            let bound = ordered.remove(at: index)
+            ordered.insert(bound, at: 0)
         }
-
-        // Existing threads stay bound when possible. New threads prefer the pool login.
-        func prioritize(_ id: String?) {
-            guard let id, let index = ordered.firstIndex(where: { $0.accountId == id }), index > 0 else { return }
-            let account = ordered.remove(at: index)
-            ordered.insert(account, at: 0)
-        }
-        prioritize(snapshot.loginPolicy.preferredID)
-        if let stickyKey { prioritize(snapshot.stickyBindings[stickyKey]?.accountID) }
-
         return ordered
     }
 
@@ -1526,7 +1546,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         return true
     }
 
-    private func bind(stickyKey: String?, accountID: String, receivedAt: ContinuousClock.Instant = .now) {
+    private func bind(stickyKey: String?, accountID: String, receivedAt: ContinuousClock.Instant = .now, turnID: String? = nil) {
         var routeChanged = false
         var shouldRecordRoute = false
         self.stateQueue.sync {
@@ -1546,6 +1566,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     shouldRecordRoute = true
                 }
                 self.stickyBindings[stickyKey] = StickyBinding(
+                    turnID: turnID ?? self.stickyBindings[stickyKey]?.turnID,
                     receivedAt: receivedAt,
                     accountID: accountID,
                     updatedAt: Date()
@@ -2246,7 +2267,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     ) async -> Success {
         let snapshot = self.snapshot()
         let stickyKey = self.stickySessionKey(for: request, route: route)
-        let candidates = self.candidates(for: snapshot, stickyKey: stickyKey)
+        let turnID = route == .responses ? userTurnID(request) : nil
+        let candidates = self.candidates(for: snapshot, stickyKey: stickyKey,
+                                         responsesRequest: route == .responses ? request : nil, turnID: turnID)
         var usedStickyContextRecovery = false
 
         guard candidates.isEmpty == false else {
@@ -2307,7 +2330,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                             usedStickyContextRecovery: usedStickyContextRecovery,
                             allowsBinding: bindSticky
                         ) {
-                            self.bind(stickyKey: stickyKey, accountID: account.accountId, receivedAt: request.receivedAt)
+                            self.bind(stickyKey: stickyKey, accountID: account.accountId, receivedAt: request.receivedAt, turnID: turnID)
                         }
                         return success
                     case .retryNextCandidate:
