@@ -92,6 +92,54 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         self.codexRootURL = codexRootURL
     }
 
+    // 桌面端的会话键可能包含数值后缀，仅在显示归属时去除。
+    static func threadUUID(_ key: String) -> String? {
+        let parts = key.split(separator: ":", maxSplits: 1, omittingEmptySubsequences: false)
+        if parts.count == 2, parts[1].isEmpty || !parts[1].utf8.allSatisfy({ (48...57).contains($0) }) { return nil }
+        return UUID(uuidString: String(parts[0]))?.uuidString.lowercased()
+    }
+
+    // 按线程索引读取最新轮次。无需扫描对话正文或工具结果，也不依赖最近五秒的日志。
+    func runningPoolAccounts(bindings: [String: String], history: [OpenAIAggregateRouteRecord]) throws -> Set<String> {
+        var previous: [String: OpenAIAggregateRouteRecord] = [:]
+        for record in history {
+            if let id = Self.threadUUID(record.threadID) { previous[id] = record }
+        }
+        let ids = Set(bindings.keys).union(previous.keys).sorted()
+        guard !ids.isEmpty else { return [] }
+        let db = try ReadConnection(url: databaseURL(basename: "thread_history"))
+        let state = try ReadConnection(url: databaseURL(basename: "state"))
+        let placeholders = Array(repeating: "(?)", count: ids.count).joined(separator: ",")
+        let turns = try db.prepare("""
+            WITH candidates(id) AS (VALUES \(placeholders))
+            SELECT id, t.started_at FROM candidates
+            JOIN thread_turns t ON t.thread_id = id AND t.rollout_ordinal = (
+                SELECT MAX(u.rollout_ordinal) FROM thread_turns u WHERE u.thread_id = id
+            )
+            WHERE t.status IN ('inProgress','in_progress') AND t.completed_at IS NULL
+            """)
+        for (i, id) in ids.enumerated() { try turns.bind(id, at: Int32(i+1)) }
+        var active = Set<String>()
+        while try turns.next() {
+            guard let id = turns.text(0) else { continue }
+            let account: String
+            if let live = bindings[id] {
+                account = live
+            } else if let record = previous[id], let started = turns.integer(1),
+                      record.timestamp.timeIntervalSince1970 >= Double(started) {
+                // 重启后只接受本轮内留下的路由，不能把上一轮的账号当成本轮账号。
+                account = record.accountID
+            } else { continue }
+            let thread = try state.prepare("""
+                SELECT 1 FROM threads WHERE id = ? AND archived = 0
+                    AND model_provider IN ('openai', 'codexbar.openai-oauth')
+                """)
+            try thread.bind(id, at: 1)
+            if try thread.next() { active.insert(account) }
+        }
+        return active
+    }
+
     func load(
         since: Date,
         includingThreadIDs: Set<String> = [],

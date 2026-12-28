@@ -104,10 +104,10 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             if marker != "normal" {
                 try await Task.sleep(nanoseconds:100_000_000)
                 if marker == "history-seed-turn" {
-                    XCTAssertEqual(indicator.traffic.active, ["A"])
+                    XCTAssertTrue(indicator.traffic.active.isEmpty, "没有任务记录的请求不点亮账号")
                     XCTAssertTrue(service.trafficSnapshot().active.isEmpty)
                 }
-                if marker == "stop-B" { XCTAssertEqual(indicator.traffic.active, ["C"]) }
+                if marker == "stop-B" { XCTAssertTrue(indicator.traffic.active.isEmpty) }
                 if marker == "late-error" {
                     XCTAssertFalse(indicator.traffic.active.contains("A"))
                     XCTAssertTrue(result.body.contains("partial"))

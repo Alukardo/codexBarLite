@@ -589,6 +589,8 @@ final class TokenStore: ObservableObject {
 
     var gatewayTraffic: GatewayTraffic { openAIAccountGatewayService.trafficSnapshot() }
 
+    var poolTaskBindings: [String: String] { openAIAccountGatewayService.taskBindings() }
+
     var gatewayActivityChanges: AnyPublisher<Void, Never> {
         NotificationCenter.default.publisher(for: .gatewayActivityChanged)
             .filter { [weak gateway = openAIAccountGatewayService] event in

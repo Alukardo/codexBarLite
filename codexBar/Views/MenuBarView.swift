@@ -154,10 +154,13 @@ private struct ViewReferenceReader: NSViewRepresentable {
 final class GatewayTrafficIndicator: ObservableObject {
     @Published private(set) var traffic = GatewayTraffic()
     private var subscription: AnyCancellable?
-    private var expiry: Task<Void, Never>?
+    private let reader = CoalescedBackgroundRefreshController<Set<String>?>()
+    private var history: [OpenAIAggregateRouteRecord] = []
+    private var revision = 0
 
     func start(_ store: TokenStore) {
         stop()
+        history = OpenAIAggregateRouteJournalStore().routeHistory()
         subscription = store.gatewayActivityChanges
             .receive(on: DispatchQueue.main)
             .sink { [weak self, weak store] in
@@ -168,31 +171,32 @@ final class GatewayTrafficIndicator: ObservableObject {
 
     func stop() {
         subscription = nil
-        expiry?.cancel()
-        expiry = nil
+        reader.reset()
+        history = []
+        traffic = GatewayTraffic()
     }
 
     func refresh(_ store: TokenStore) {
         guard subscription != nil else { return }
-        expiry?.cancel()
-        expiry = nil
-        var display = store.gatewayTraffic
-        // 只延长界面显示，不影响调度。并发结束的短请求分别保留至各自的截止时间。
-        let now = ContinuousClock.now
-        var next: ContinuousClock.Instant?
-        for (id, deadline) in display.indicatorDeadlines where deadline > now {
-            guard !display.blocked.contains(id), display.failures[id] == nil else { continue }
-            display.active.insert(id)
-            next = min(next ?? deadline, deadline)
+        revision += 1
+        let current = revision
+        var snapshot = store.gatewayTraffic
+        snapshot.active = []
+        guard store.isOfficialPoolSelected, store.resolvedRoute?.routesOpenAITargetThroughGateway == true else {
+            if traffic != snapshot { traffic = snapshot }
+            return
         }
-        if let next {
-            expiry = Task { [weak self, weak store] in
-                do { try await Task.sleep(until: next, clock: .continuous) } catch { return }
-                guard !Task.isCancelled, let store else { return }
-                self?.refresh(store)
-            }
+        let bindings = store.poolTaskBindings
+        let records = history
+        let root = CodexPaths.codexRoot
+        reader.requestRefresh { _ in
+            try? CodexQuotaResumeObservationStore(codexRootURL: root)
+                .runningPoolAccounts(bindings: bindings, history: records)
+        } apply: { [weak self] active in
+            guard let self, self.revision == current else { return }
+            snapshot.active = (active ?? self.traffic.active).subtracting(snapshot.blocked)
+            if self.traffic != snapshot { self.traffic = snapshot }
         }
-        if traffic != display { traffic = display }
     }
 }
 
@@ -1895,7 +1899,7 @@ struct MenuBarView: View {
         let label: String
         let accounts: [TokenAccount]
         if !active.isEmpty {
-            label = L.zh ? "当前使用" : "In use"
+            label = L.zh ? "任务执行中" : "Running tasks"
             accounts = active
         } else if let recent {
             label = L.zh ? "最近使用" : "Last used"
@@ -1910,7 +1914,7 @@ struct MenuBarView: View {
             .font(MenuSurface.font(size: 11, weight: .medium))
             .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
             .fixedSize(horizontal: false, vertical: true)
-            .help(L.zh ? "按本机网关观察到的请求和路由记录显示。" : "Based on local gateway requests and route history.")
+            .help(L.zh ? "显示正在执行任务的账号，包括执行工具和等待结果的阶段。" : "Includes running tasks while tools execute or wait for results.")
             .accessibilityIdentifier("codexbar.pool.route")
     }
 
