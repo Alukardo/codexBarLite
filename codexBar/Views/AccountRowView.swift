@@ -5,15 +5,15 @@ enum AccountTraffic: Equatable {
 
     var hint: String {
         switch self {
-        case .current: return L.zh ? "当前流量账号" : "Current route"
-        case .idle: return L.zh ? "当前未使用" : "Not in use."
+        case .current: return L.zh ? "已选为请求目标" : "Selected target"
+        case .idle: return L.zh ? "可用，未选中" : "Available, not selected"
         case .warning(let reason): return reason
         }
     }
     private var color: Color {
         switch self {
         case .current: return .green
-        case .idle: return .orange
+        case .idle: return .secondary
         case .warning: return .red
         }
     }
@@ -37,7 +37,7 @@ enum AccountTraffic: Equatable {
         let enabled = !automatic && allowsSelection(saved: selected)
         let reason = automatic ? Self.automaticHint : !enabled
             ? (L.zh ? "已选为请求目标" : "Already selected")
-            : self == .current ? (L.zh ? "恢复到重启前的账号" : "Restore the original account") : hint
+            : hint
         return Button(action: action) {
             Text(L.useBtn)
                 .font(MenuSurface.font(size: 10, weight: .medium))
@@ -114,17 +114,11 @@ struct PoolAccountStatus {
     let inUse: Bool
     let unavailableReason: String?
 
-    var title: String {
-        if inUse { return L.zh ? "使用中" : "In use" }
-        if unavailableReason != nil { return L.zh ? "不可用" : "Unavailable" }
-        return L.zh ? "可用" : "Ready"
-    }
-
     var color: Color { inUse ? .green : unavailableReason == nil ? .secondary : .red }
 
     var hint: String {
-        let details = unavailableReason ?? (L.zh ? "可接收新请求" : "Available for new requests")
-        return inUse ? title + " · " + details : details
+        if inUse { return L.zh ? "有活跃任务绑定此账号" : "An active task is bound to this account" }
+        return unavailableReason ?? (L.zh ? "可接收新请求" : "Available for new requests")
     }
 }
 
@@ -158,15 +152,9 @@ struct AccountRowView: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 if let poolStatus {
-                    HStack(spacing: 4) {
-                        Circle().fill(poolStatus.color).frame(width: 7, height: 7)
-                        Text(poolStatus.title).font(MenuSurface.font(size: 9, weight: .medium))
-                            .foregroundStyle(poolStatus.color)
-                    }
-                    .fixedSize()
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityLabel(poolStatus.hint)
-                    .help(poolStatus.hint)
+                    Circle().fill(poolStatus.color).frame(width: 7, height: 7)
+                        .accessibilityLabel(poolStatus.hint)
+                        .help(poolStatus.hint)
                 } else {
                     traffic.indicator
                 }

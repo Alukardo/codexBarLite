@@ -1937,13 +1937,10 @@ struct MenuBarView: View {
 
     private func officialTraffic(_ account: TokenAccount) -> AccountTraffic {
         let id = account.accountId
-        let route = store.resolvedRoute
-        let official = route?.targetProvider.kind == .openAIOAuth
-        let selected = isAutomatic
-            ? (gatewayTraffic.active.isEmpty ? store.aggregateRoutedAccountID == id : gatewayTraffic.active.contains(id))
-            : official && route?.targetAccount.id == id
         let provider = store.config.oauthProvider()
-        let current = store.pendingTargetChange.map { $0.providerID == provider?.id && $0.accountID == id } ?? selected
+        // 手动模式以已保存的请求目标为准。旧客户端的目标仍由重启提醒单独说明。
+        let current = isAutomatic ? gatewayTraffic.active.contains(id)
+            : store.isSavedTarget(providerID: provider?.id, accountID: id)
         let model = provider?.accounts.first(where: { $0.id == id })?.selectedModelID
             ?? provider?.defaultModel ?? store.config.global.defaultModel
         var failure = requestFailure(provider?.id ?? "", id)
@@ -1961,9 +1958,6 @@ struct MenuBarView: View {
         }
         if account.apiKey?.isEmpty != false { return .warning(L.zh ? "缺少 API Key" : "Missing API key") }
         if let failure = requestFailure(site.id, account.id) { return .warning(failure) }
-        if let old = store.pendingTargetChange {
-            return old.providerID == site.id && old.accountID == account.id ? .current : .idle
-        }
         guard let route = store.resolvedRoute, route.targetProvider.id == site.id,
               route.targetAccount.id == account.id else { return .idle }
         return .current

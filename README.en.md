@@ -4,6 +4,8 @@ A Codex-only macOS menu bar utility based on [Build 86](https://github.com/Aluka
 
 Use + for an OpenAI account or a compatible provider. Multiple providers, keys, OpenRouter, Responses and Chat Completions remain supported. Automatic routing uses OpenAI accounts only. Turning it off restores the previous manual target. Existing sessions may still charge the previous provider. Restart Codex and any standalone CLI sessions after saving work. Only use providers you trust with conversation history and tool results.
 
+In manual mode, green means the saved target is selected, even when idle. In automatic mode, green marks each account bound to a running task, including while it waits for tools. Gray means available and red means unavailable. Hover for details.
+
 With an unpinned login, new sessions prefer the pool login. Existing sessions keep a usable binding. When the base account reaches its five-hour reserve or runs out of quota, the login moves to an eligible account. Reserved quota remains protected until recovery. Pinning keeps the login stable. The gateway preserves client-supplied history, tool results and session IDs. Account-specific server state may be unavailable after a switch.
 
 Automatic rotation preserves the pool model and each account’s manual preference. The menu shows the latest gateway request model when it differs from the default. On HTTP failover, the gateway drops a previous response reference only when the session, response ID and complete history prefix match. It keeps up to 128 in-memory digests for matching within six hours. Incremental requests may require the client to resend history.
