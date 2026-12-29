@@ -187,6 +187,10 @@ struct TokenAccount: Codable, Identifiable {
         isActive && hasReachedPrimaryReserve(reservePercent: reservePercent)
     }
 
+    nonisolated func isReservedForPool(enabled: Bool, reservedIDs: Set<String>, percent: Int) -> Bool {
+        enabled && (isActive || reservedIDs.contains(accountId)) && hasReachedPrimaryReserve(reservePercent: percent)
+    }
+
     nonisolated func hasReachedPrimaryReserve(reservePercent: Int) -> Bool {
         let usedThreshold = 100 - CodexBarOpenAISettings.normalizedReserveActiveAccountQuotaPercent(reservePercent)
         return self.primaryLimitWindowSeconds == 18_000 &&

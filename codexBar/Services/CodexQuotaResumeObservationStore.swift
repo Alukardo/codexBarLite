@@ -111,7 +111,7 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         guard !ids.isEmpty,
               let state = try? ReadConnection(url: databaseURL(basename: "state")),
               let metadata = try? loadMetadata(from: state, since: nil, ids: ids) else { return [] }
-        let observations = Dictionary(uniqueKeysWithValues: loadObservations(metadata, now: Date()).map { ($0.threadID, $0) })
+        let observations = Dictionary(uniqueKeysWithValues: loadObservations(metadata, now: Date(), forUnbinding: true).map { ($0.threadID, $0) })
         return bindings.compactMap { binding in
             guard let id = Self.threadUUID(binding.threadID), let value = observations[id],
                   value.isCurrent, value.unavailableReason == nil, value.queuedMessageCount == 0,
@@ -142,7 +142,7 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         return self.loadObservations(metadata, now: now).first
     }
 
-    private func loadObservations(_ metadata: [ThreadMetadata], now: Date) -> [Observation] {
+    private func loadObservations(_ metadata: [ThreadMetadata], now: Date, forUnbinding: Bool = false) -> [Observation] {
         let history = try? ReadConnection(url: self.databaseURL(basename: "thread_history"))
         let queue = try? ReadConnection(url: self.databaseURL(basename: "queue"))
         let goalsURL = try? self.databaseURL(basename: "goals")
@@ -162,7 +162,7 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
                 if thread.historyMode == "paginated" {
                     guard let history else { throw ReadError.unavailable("无法读取 Codex 轮次索引") }
                     let queueDiagnostic = turn.diagnostic
-                    turn = try self.readProjectedTurn(threadID: thread.id, database: history)
+                    turn = try self.readProjectedTurn(threadID: thread.id, database: history, forUnbinding: forUnbinding)
                     turn.isCurrent = turn.projectedOffset == attributes.size
                     if !turn.isCurrent { turn.diagnostic = "Codex 轮次索引尚未同步" }
                     if turn.phase != .inProgress, turn.endOffset == nil {
@@ -285,7 +285,7 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         return result
     }
 
-    private func readProjectedTurn(threadID: String, database: ReadConnection) throws -> TurnState {
+    private func readProjectedTurn(threadID: String, database: ReadConnection, forUnbinding: Bool) throws -> TurnState {
         let columns = try database.columns(table: "thread_turns")
         let required: Set<String> = ["thread_id", "turn_id", "status", "error_json", "started_at", "completed_at", "rollout_ordinal"]
         guard required.isSubset(of: columns),
@@ -315,6 +315,11 @@ nonisolated struct CodexQuotaResumeObservationStore: Sendable {
         default: phase = .unknown
         }
         let turnID = statement.text(0)
+        // 解除绑定仅核对终态、投影与队列。续跑路径仍完整检查工具和进展。
+        if forUnbinding {
+            return TurnState(id: turnID, phase: phase, completedAt: completedAt,
+                             endOffset: statement.integer(6), projectedOffset: statement.integer(7))
+        }
         let continuationOperationID: String?
         if let turnID, let firstUserItemID = statement.text(8) {
             continuationOperationID = try self.readContinuationOperationID(

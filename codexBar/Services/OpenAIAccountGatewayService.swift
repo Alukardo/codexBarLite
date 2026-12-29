@@ -751,11 +751,8 @@ private struct OpenAIAccountGatewaySnapshot {
 
     func reservesOrdinaryQuota(for account: TokenAccount) -> Bool {
         self.accountUsageMode == .aggregateGateway &&
-            self.reserveActiveAccountQuota &&
-            (account.isActive || loginPolicy.reservedIDs.contains(account.accountId)) &&
-            account.hasReachedPrimaryReserve(
-                reservePercent: self.reserveActiveAccountQuotaPercent
-            )
+            account.isReservedForPool(enabled: reserveActiveAccountQuota, reservedIDs: loginPolicy.reservedIDs,
+                                      percent: reserveActiveAccountQuotaPercent)
     }
 }
 

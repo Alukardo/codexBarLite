@@ -1026,19 +1026,6 @@ final class OpenRouterGatewayService: OpenRouterGatewayControlling {
         return lines.joined(separator: "\r\n")
     }
 
-    private func renderResponseHead(statusCode: Int, headers: [String: String], bodyLength: Int) -> String {
-        var lines = ["HTTP/1.1 \(statusCode) \(HTTPURLResponse.localizedString(forStatusCode: statusCode).capitalized)"]
-        for (name, value) in headers {
-            lines.append("\(name): \(value)")
-        }
-        if headers.keys.contains(where: { $0.lowercased() == "content-length" }) == false {
-            lines.append("Content-Length: \(bodyLength)")
-        }
-        lines.append("")
-        lines.append("")
-        return lines.joined(separator: "\r\n")
-    }
-
     private func makeWebSocketHandshakeResponse(for secWebSocketKey: String) -> String {
         [
             "HTTP/1.1 101 Switching Protocols",

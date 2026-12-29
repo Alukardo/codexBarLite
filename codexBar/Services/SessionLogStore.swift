@@ -339,11 +339,6 @@ final class SessionLogStore: @unchecked Sendable {
         return line[range.upperBound...]
     }
 
-    private func objectSlice(named key: String, in line: String) -> Substring? {
-        guard let range = line.range(of: "\"\(key)\":{") else { return nil }
-        return line[range.upperBound...]
-    }
-
     private func extractString(_ key: String, in text: Substring) -> String? {
         guard let range = text.range(of: "\"\(key)\":\"") else { return nil }
         let valueStart = range.upperBound

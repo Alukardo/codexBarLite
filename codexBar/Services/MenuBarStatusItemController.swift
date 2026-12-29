@@ -831,16 +831,6 @@ final class MenuBarStatusItemController: NSObject, NSWindowDelegate {
         panel.contentView?.needsLayout = true
     }
 
-    private func positionMenuPanel(_ panel: NSPanel, relativeTo button: NSStatusBarButton) {
-        let contentSize = panel.contentView?.bounds.size ?? panel.frame.size
-        guard let targetFrame = self.menuPanelFrame(
-            forContentSize: contentSize,
-            panel: panel,
-            relativeTo: button
-        ) else { return }
-        panel.setFrame(targetFrame, display: true)
-    }
-
     private func menuPanelFrame(
         forContentSize contentSize: NSSize,
         panel: NSPanel,

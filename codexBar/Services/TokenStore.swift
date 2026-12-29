@@ -1665,16 +1665,17 @@ final class TokenStore: ObservableObject {
         let previous = try? CodexRouteResolver.resolve(config: previousConfig)
         let changed = previous?.targetProvider.id != self.resolvedRoute?.targetProvider.id ||
             previous?.targetAccount.id != self.resolvedRoute?.targetAccount.id
+        let fullSync = syncCodex || (changed && self.resolvedRoute != nil)
         do {
             try self.checkTransition(from: previousConfig, to: self.config)
-            try self.persistProviderChanges(syncCodex: syncCodex || (changed && self.resolvedRoute != nil))
+            try self.persistProviderChanges(syncCodex: fullSync)
         } catch {
             self.config = previousConfig
             defer { self.publishState() }
             try self.configStore.save(previousConfig)
             throw error
         }
-        verifySavedRoute()
+        if !fullSync { verifySavedRoute() }
         refreshDesktopRoute()
         if changed { try self.appendSwitchJournal(previousAccountID: previous?.targetAccount.id) }
     }

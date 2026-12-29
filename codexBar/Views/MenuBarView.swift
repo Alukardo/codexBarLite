@@ -104,52 +104,6 @@ struct AdaptiveMenuScrollContainer<Content: View>: View {
     }
 }
 
-private struct ViewReferenceReader: NSViewRepresentable {
-    let onResolve: (NSView) -> Void
-
-    func makeNSView(context: Context) -> ReporterView {
-        ReporterView(onResolve: onResolve)
-    }
-
-    func updateNSView(_ nsView: ReporterView, context: Context) {
-        nsView.onResolve = onResolve
-        nsView.resolveIfAttached()
-    }
-
-    final class ReporterView: NSView {
-        var onResolve: (NSView) -> Void
-
-        init(onResolve: @escaping (NSView) -> Void) {
-            self.onResolve = onResolve
-            super.init(frame: .zero)
-        }
-
-        @available(*, unavailable)
-        required init?(coder: NSCoder) {
-            fatalError("init(coder:) has not been implemented")
-        }
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            resolveIfAttached()
-        }
-
-        override func layout() {
-            super.layout()
-            resolveIfAttached()
-        }
-
-        func resolveIfAttached() {
-            guard window != nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.window != nil else { return }
-                self.onResolve(self)
-            }
-        }
-    }
-}
-
-
 @MainActor
 final class GatewayTrafficIndicator: ObservableObject {
     @Published private(set) var traffic = GatewayTraffic()
@@ -201,21 +155,14 @@ struct MenuBarView: View {
     }
 
     @State private var isPanelVisible = false
-    private let resetCreditsPanelID = "reset-credits-hover-panel"
 
     @State private var isRefreshing = false
     @State private var errorBanner: MenuBarErrorBannerState?
     @State private var now = Date()
     @State private var refreshingAccounts: Set<String> = []
     @State private var copiedOpenAIAccountGroupEmail: String?
-    @State private var isResetCreditsHovered = false
-    @State private var isResetCreditsPanelHovered = false
-    @State private var isResetCreditsPanelPresented = false
-    @State private var isResetCreditsPanelPinned = false
     @State private var openRefreshGate = MenuBarOpenRefreshGate()
-    @State private var pendingResetCreditsHide: DispatchWorkItem?
     @State private var pendingCopiedOpenAIAccountGroupEmailHide: DispatchWorkItem?
-    @State private var resetCreditsAnchorView: NSView?
     @State private var isProvidersExpanded = true
     @StateObject private var indicator = GatewayTrafficIndicator()
     private var gatewayTraffic: GatewayTraffic { indicator.traffic }
@@ -237,24 +184,6 @@ struct MenuBarView: View {
 
     // 容差让系统可以把这些唤醒与其他定时器合并，降低能耗。
     private let countdownTimer = Timer.publish(every: 10, tolerance: 2, on: .main, in: .common)
-    private static let shortDayFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd"
-        return formatter
-    }()
-    private static let relativeChineseFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-    private static let relativeEnglishFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "en_US")
-        formatter.unitsStyle = .abbreviated
-        return formatter
-    }()
-
     private var groupedAccounts: [OpenAIAccountGroup] {
         OpenAIAccountListLayout.groupedAccounts(
             from: store.accounts,
@@ -348,10 +277,6 @@ struct MenuBarView: View {
         .onChange(of: preferences) { _ in requestStatusItemLayoutRefresh() }
         .onReceive(countdownTimer) { _ in
             now = Date()
-            if isResetCreditsPanelPresented { showResetCreditsPanel() }
-        }
-        .onChange(of: self.resetCreditItems.map(\.id)) { _ in
-            self.syncResetCreditsPanelAfterItemsChange()
         }
         .onReceive(NotificationCenter.default.publisher(for: .openAILoginDidSucceed)) { _ in
             self.clearError()
@@ -912,10 +837,11 @@ struct MenuBarView: View {
                 .accessibilityIdentifier("codexbar.reset-credit-expiry-banner")
             }
 
+            let items = self.resetCreditItems
             if let pendingResetCredit {
                 self.resetCreditConfirmation(pendingResetCredit)
-            } else if self.resetCreditItems.isEmpty == false {
-                self.resetCreditsSection(self.resetCreditItems)
+            } else if !items.isEmpty {
+                self.resetCreditsSection(items)
             } else if self.resetCreditTotalAvailableCount > 0 {
                 // 有数量但拿不到（或无 expiresAt）可展示的卡：不能整个隐掉，提示用户存在但缺详情。
                 self.resetCreditsMissingDetailNotice(count: self.resetCreditTotalAvailableCount)
@@ -1360,13 +1286,6 @@ struct MenuBarView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: hideWorkItem)
     }
 
-    private func relativeTime(_ date: Date) -> String {
-        let seconds = Int(Date().timeIntervalSince(date))
-        if seconds < 60 { return L.justUpdated }
-        if seconds < 3600 { return L.minutesAgo(seconds / 60) }
-        return L.hoursAgo(seconds / 3600)
-    }
-
     private func accountIdentity(_ account: TokenAccount) -> String {
         OpenAIAccountPresentation.identityLabel(for: account, preferences: self.preferences)
     }
@@ -1491,135 +1410,7 @@ struct MenuBarView: View {
     }
 
     private func beginResetCreditConfirmation(_ item: RateLimitResetCreditItem) {
-        self.closeResetCreditsPanel()
         self.pendingResetCredit = item
-    }
-
-    private func resolveResetCreditsAnchor(_ view: NSView) {
-        if self.resetCreditsAnchorView !== view {
-            self.resetCreditsAnchorView = view
-        }
-        guard self.isResetCreditsPanelPresented else { return }
-        self.showResetCreditsPanel()
-    }
-
-    private func setResetCreditsHover(_ hovering: Bool) {
-        self.isResetCreditsHovered = hovering
-        if hovering {
-            self.presentResetCreditsPanel()
-        } else {
-            self.scheduleResetCreditsPanelHideIfNeeded()
-        }
-    }
-
-    private func setResetCreditsPanelHover(_ hovering: Bool) {
-        self.isResetCreditsPanelHovered = hovering
-        if hovering {
-            self.presentResetCreditsPanel()
-        } else {
-            self.scheduleResetCreditsPanelHideIfNeeded()
-        }
-    }
-
-    private func toggleResetCreditsPanelPinned() {
-        if self.isResetCreditsPanelPinned {
-            self.isResetCreditsPanelPinned = false
-            if self.isResetCreditsHovered == false && self.isResetCreditsPanelHovered == false {
-                self.closeResetCreditsPanel()
-            }
-            return
-        }
-        self.isResetCreditsPanelPinned = true
-        self.presentResetCreditsPanel()
-    }
-
-    private func presentResetCreditsPanel() {
-        guard RateLimitResetCreditPresentation.canExpand(self.resetCreditItems) else {
-            self.closeResetCreditsPanel()
-            return
-        }
-        self.pendingResetCreditsHide?.cancel()
-        self.pendingResetCreditsHide = nil
-        self.isResetCreditsPanelPresented = true
-        self.showResetCreditsPanel()
-    }
-
-    private func scheduleResetCreditsPanelHideIfNeeded() {
-        guard self.isResetCreditsPanelPinned == false else { return }
-        self.pendingResetCreditsHide?.cancel()
-        let work = DispatchWorkItem {
-            if self.isResetCreditsPanelPinned == false,
-               self.isResetCreditsHovered == false,
-               self.isResetCreditsPanelHovered == false {
-                self.closeResetCreditsPanel()
-            }
-        }
-        self.pendingResetCreditsHide = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.16, execute: work)
-    }
-
-    private func closeResetCreditsPanel() {
-        self.pendingResetCreditsHide?.cancel()
-        self.pendingResetCreditsHide = nil
-        self.isResetCreditsPanelPresented = false
-        self.isResetCreditsHovered = false
-        self.isResetCreditsPanelHovered = false
-        self.isResetCreditsPanelPinned = false
-        DetachedWindowPresenter.shared.close(id: self.resetCreditsPanelID)
-    }
-
-    private func syncResetCreditsPanelAfterItemsChange() {
-        guard self.isResetCreditsPanelPresented else { return }
-        if RateLimitResetCreditPresentation.canExpand(self.resetCreditItems) {
-            self.showResetCreditsPanel()
-        } else {
-            self.closeResetCreditsPanel()
-        }
-    }
-
-    private func showResetCreditsPanel() {
-        guard self.isResetCreditsPanelPresented,
-              RateLimitResetCreditPresentation.canExpand(self.resetCreditItems),
-              let anchorView = self.resetCreditsAnchorView,
-              let window = anchorView.window else { return }
-
-        let items = self.resetCreditItems
-        let frameInWindow = anchorView.convert(anchorView.bounds, to: nil)
-        let anchorFrame = window.convertToScreen(frameInWindow)
-        let panelSize = CGSize(
-            width: ResetCreditsPanelView.panelWidth,
-            height: ResetCreditsPanelView.panelHeight(itemCount: items.count)
-        )
-        let screen = NSScreen.screens.first { $0.frame.intersects(anchorFrame) } ?? NSScreen.main
-        let visibleFrame = screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
-        let spacing: CGFloat = 12
-        let margin: CGFloat = 8
-
-        var originX = anchorFrame.maxX + spacing
-        if originX + panelSize.width > visibleFrame.maxX - margin {
-            originX = anchorFrame.minX - spacing - panelSize.width
-        }
-        originX = min(max(originX, visibleFrame.minX + margin), visibleFrame.maxX - panelSize.width - margin)
-
-        var originY = anchorFrame.maxY - panelSize.height
-        originY = min(max(originY, visibleFrame.minY + margin), visibleFrame.maxY - panelSize.height - margin)
-
-        DetachedWindowPresenter.shared.showHoverPanel(
-            id: self.resetCreditsPanelID,
-            size: panelSize,
-            origin: CGPoint(x: originX, y: originY)
-        ) {
-            ResetCreditsPanelView(
-                items: items,
-                now: self.now,
-                onUse: { item in
-                    self.beginResetCreditConfirmation(item)
-                }
-            )
-            .onHover { hovering in
-                self.setResetCreditsPanelHover(hovering)
-            }
-        }
     }
 
     private func activateAccount(
@@ -1898,8 +1689,9 @@ struct MenuBarView: View {
             reason = L.zh ? "额度已耗尽" : "Quota exhausted"
         } else if case .warning(let message) = traffic {
             reason = message
-        } else if prefs.reserveActiveAccountQuota, account.isActive || prefs.reservedPoolAccountIDs.contains(id),
-                  account.hasReachedPrimaryReserve(reservePercent: prefs.reserveActiveAccountQuotaPercent) {
+        } else if account.isReservedForPool(enabled: prefs.reserveActiveAccountQuota,
+                                            reservedIDs: prefs.reservedPoolAccountIDs,
+                                            percent: prefs.reserveActiveAccountQuotaPercent) {
             reason = L.zh ? "已达到额度预留线" : "Quota reserve reached"
         } else {
             reason = nil
@@ -1938,7 +1730,6 @@ struct MenuBarView: View {
     @MainActor
     private func observeAccountTraffic() async {
         routeCounts = RouteObservation()
-        indicator.refresh(store)
         guard let route = store.resolvedRoute else { return }
         let start = store.routeChangedAt
         let key = CodexBarHybridTargetSelection(providerId: route.targetProvider.id, accountId: route.targetAccount.id)
@@ -1991,23 +1782,6 @@ struct MenuBarView: View {
             }
             try? await Task.sleep(for: .seconds(5))
         }
-    }
-
-    private func activeProviderSummaryTitle(
-        activeProvider: CodexBarProvider,
-        activeAccount: CodexBarProviderAccount
-    ) -> String {
-        if activeProvider.kind == .openAIOAuth &&
-            self.store.config.openAI.accountUsageMode == .aggregateGateway {
-            let routedAccount = self.store.aggregateRoutedAccount ??
-                activeAccount.asTokenAccount(isActive: false)
-            return OpenAIAccountPresentation.aggregateSummaryTitle(
-                providerLabel: activeProvider.label,
-                routedAccount: routedAccount,
-                usageDisplayMode: self.store.config.openAI.usageDisplayMode
-            )
-        }
-        return "\(activeProvider.label) · \(activeAccount.label)"
     }
 
     private func deleteCompatibleAccount(providerID: String, accountID: String) {
@@ -2263,7 +2037,6 @@ struct MenuBarView: View {
 
     private func handleMenuPresentationOpened() {
         store.refreshDesktopRoute()
-        store.verifySavedRoute()
         indicator.start(store)
         isPanelVisible = true
         countdownTimerConnection?.cancel()
@@ -2282,19 +2055,12 @@ struct MenuBarView: View {
         countdownTimerConnection?.cancel()
         countdownTimerConnection = nil
         openRefreshGate.resetForClose()
-        pendingResetCreditsHide?.cancel()
-        pendingResetCreditsHide = nil
         pendingCopiedOpenAIAccountGroupEmailHide?.cancel()
         pendingCopiedOpenAIAccountGroupEmailHide = nil
         copiedOpenAIAccountGroupEmail = nil
-        isResetCreditsPanelPresented = false
-        isResetCreditsHovered = false
-        isResetCreditsPanelHovered = false
-        isResetCreditsPanelPinned = false
         pendingResetCredit = nil
         isConsumingResetCredit = false
         self.clearAlignQuotaFeedback()
-        DetachedWindowPresenter.shared.close(id: resetCreditsPanelID)
     }
 
     private func triggerRefreshOnOpenIfNeeded() {
@@ -2711,14 +2477,6 @@ private struct OpenRouterModelPickerSection: View {
                     .font(MenuSurface.font(size: 10))
                     .foregroundColor(.secondary)
             }
-        }
-    }
-
-    private func toggleModel(_ modelID: String) {
-        if self.selectedModelIDs.contains(modelID) {
-            self.selectedModelIDs.remove(modelID)
-        } else {
-            self.selectedModelIDs.insert(modelID)
         }
     }
 

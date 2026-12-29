@@ -40,9 +40,9 @@ final class PoolContinuation: ObservableObject {
                 account.isAvailableForNextUseRouting && traffic.permitsAutomaticUse(account.accountId) &&
                     (account.expiresAt ?? .distantFuture) > Date() &&
                     !account.isUsageSnapshotStale(maxAge: OpenAIUsagePollingPolicy.allAccountsRefreshInterval) &&
-                    !(prefs.reserveActiveAccountQuota &&
-                      (account.isActive || prefs.reservedPoolAccountIDs.contains(account.accountId)) &&
-                      account.hasReachedPrimaryReserve(reservePercent: prefs.reserveActiveAccountQuotaPercent))
+                    !account.isReservedForPool(enabled: prefs.reserveActiveAccountQuota,
+                                               reservedIDs: prefs.reservedPoolAccountIDs,
+                                               percent: prefs.reserveActiveAccountQuotaPercent)
             }
         }
     )
