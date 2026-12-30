@@ -179,7 +179,7 @@ enum L {
     static func settingsUpdatesFailed(_ message: String) -> String {
         zh ? "更新失败：\(message)" : "Update failed: \(message)"
     }
-    static var usageDisplayModeTitle: String { zh ? "用量显示方式" : "Usage Display" }
+    static var usageDisplayModeTitle: String { zh ? "用量显示" : "Usage Display" }
     static var menuBarUsageTextTitle: String {
         zh ? "在图标内显示当前百分比" : "Show the current percentage inside the icon"
     }
