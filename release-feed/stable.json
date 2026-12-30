@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.7",
-    "publishedAt": "2026-12-28T18:53:07Z",
-    "summary": "新一轮用户消息按账号排序调度，绿灯显示有效会话绑定，支持选择已完成的会话解除绑定",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.7",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.7",
+    "version": "1.0.8",
+    "publishedAt": "2026-12-30T01:25:24Z",
+    "summary": "精简菜单与设置，保留组标题和额度栏倒计时，区分网络与额度异常，修复流式断开时的响应错误",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.8",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.8",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.7/codexBarLite-1.0.7-macOS-arm64.dmg",
-        "sha256": "736861b5d820a09a253ed92d5b3a852acad9dc3df69c67b36ce43527121cc766"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.8/codexBarLite-1.0.8-macOS-arm64.dmg",
+        "sha256": "e343b6585032245147e12d214a031cb883380df50219916103ceeb41d3aeeb55"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.7/codexBarLite-1.0.7-macOS-arm64.zip",
-        "sha256": "09e9cc28c96451b6c700325936d96a2923b8ac136f5a8bac3d8e9f58d9790124"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.8/codexBarLite-1.0.8-macOS-arm64.zip",
+        "sha256": "cfd26124ac719ce41bd06d06f86697819b0655a08693dc098e965a47246f0882"
       }
     ]
   }
