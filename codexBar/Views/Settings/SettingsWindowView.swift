@@ -272,10 +272,7 @@ struct SettingsWindowView: View {
         case .appearance:
             SettingsAppearancePage(coordinator: self.coordinator)
         case .usage:
-            VStack(alignment: .leading, spacing: 0) {
-                SettingsQuotaPreferencesPage()
-                SettingsUsagePage(coordinator: self.coordinator)
-            }
+            SettingsUsagePage(coordinator: self.coordinator)
         }
     }
 
@@ -522,13 +519,12 @@ private struct SettingsUsagePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            SettingsUsageDisplayModeSection(
+            SettingsQuotaPreferencesPage(
                 usageDisplayMode: Binding(
                     get: { self.coordinator.draft.usageDisplayMode },
                     set: { self.coordinator.update(\.usageDisplayMode, to: $0, field: .usageDisplayMode) }
                 )
             )
-            .modifier(SettingsContentCard())
 
             SettingsQuotaSortSection(
                 plusRelativeWeight: Binding(
@@ -928,21 +924,6 @@ struct SettingsMenuBarDisplaySection: View {
             Text(L.menuBarUsageTextHint)
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
-        }
-    }
-}
-
-private struct SettingsUsageDisplayModeSection: View {
-    @Binding var usageDisplayMode: CodexBarUsageDisplayMode
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Picker(L.usageDisplayModeTitle, selection: self.$usageDisplayMode) {
-                ForEach(CodexBarUsageDisplayMode.allCases) { mode in
-                    Text(mode.title).tag(mode)
-                }
-            }
-            .pickerStyle(.segmented)
         }
     }
 }

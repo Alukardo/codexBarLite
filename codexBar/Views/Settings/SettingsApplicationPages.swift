@@ -154,7 +154,41 @@ struct SettingsAppearancePage: View {
     }
 }
 
+private struct QuotaSegments<Value: Equatable>: NSViewRepresentable {
+    let title: String
+    let options: [(Value, String)]
+    @Binding var selection: Value
+
+    final class Coordinator: NSObject {
+        var parent: QuotaSegments
+        init(_ parent: QuotaSegments) { self.parent = parent }
+
+        @objc func selectSegment(_ control: NSSegmentedControl) {
+            guard parent.options.indices.contains(control.selectedSegment) else { return }
+            parent.selection = parent.options[control.selectedSegment].0
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSSegmentedControl {
+        let control = NSSegmentedControl(labels: options.map { $0.1 }, trackingMode: .selectOne,
+                                         target: context.coordinator, action: #selector(Coordinator.selectSegment(_:)))
+        control.segmentDistribution = .fillEqually
+        control.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        return control
+    }
+
+    func updateNSView(_ control: NSSegmentedControl, context: Context) {
+        context.coordinator.parent = self
+        control.setAccessibilityLabel(title)
+        for (i, option) in options.enumerated() { control.setLabel(option.1, forSegment: i) }
+        control.selectedSegment = options.firstIndex { $0.0 == selection } ?? -1
+    }
+}
+
 struct SettingsQuotaPreferencesPage: View {
+    @Binding var usageDisplayMode: CodexBarUsageDisplayMode
     @ObservedObject private var preferences = ApplicationPreferencesStore.shared
 
     var body: some View {
@@ -166,11 +200,27 @@ struct SettingsQuotaPreferencesPage: View {
                 (3600, L.zh ? "每小时" : "Hourly"),
             ])
             SettingsPreferenceNote(L.zh ? "当前账户按此间隔刷新，全账户轮询至少间隔 5 分钟。" : "This controls the current account. All-account polling runs at least five minutes apart.")
-            Picker(L.zh ? "账号显示" : "Account display", selection: self.preferences.binding(\.accountIdentityDisplay)) {
-                Text(L.zh ? "邮箱" : "Email").tag(ApplicationPreferences.AccountIdentityDisplay.email)
-                Text(L.zh ? "名字" : "Name").tag(ApplicationPreferences.AccountIdentityDisplay.name)
+            Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 16) {
+                let identityTitle = L.zh ? "账号显示" : "Account display"
+                let width: CGFloat = L.zh ? 160 : 214
+                GridRow {
+                    Text(identityTitle)
+                    QuotaSegments(title: identityTitle,
+                                  options: [(.email, L.zh ? "邮箱" : "Email"), (.name, L.zh ? "名字" : "Name")],
+                                  selection: self.preferences.binding(\.accountIdentityDisplay))
+                        .frame(width: width)
+                }
+                GridRow {
+                    Text(L.usageDisplayModeTitle)
+                    QuotaSegments(title: L.usageDisplayModeTitle,
+                                  options: CodexBarUsageDisplayMode.allCases.map { ($0, $0.title) },
+                                  selection: $usageDisplayMode)
+                        .frame(width: width)
+                }
             }
-            .pickerStyle(.segmented)
+            .padding(.bottom, 16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .bottom) { SettingsPalette.divider.frame(height: 1) }
         }
         .font(.system(size: 12))
     }
