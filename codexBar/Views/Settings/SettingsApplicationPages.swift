@@ -173,7 +173,6 @@ struct SettingsQuotaPreferencesPage: View {
             .pickerStyle(.segmented)
         }
         .font(.system(size: 12))
-        .padding(.bottom, 20)
     }
 }
 
