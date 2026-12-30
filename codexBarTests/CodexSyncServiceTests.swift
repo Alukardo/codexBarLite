@@ -32,6 +32,17 @@ final class CodexSyncServiceTests: CodexBarTestCase {
             providers: [provider]
         )
 
+        for url in [CodexPaths.authURL, CodexPaths.configTomlURL] {
+            let unreadable = CodexSyncService(writeSecureFile: { _, _ in XCTFail("读取失败后不可写入") },
+                readData: { path in
+                    if path == url { throw CocoaError(.fileReadNoPermission) }
+                    return try Data(contentsOf: path)
+                })
+            XCTAssertThrowsError(try unreadable.synchronize(config: config))
+        }
+        let invalid = CodexSyncService(writeSecureFile: { _, _ in XCTFail("不可覆盖损坏的配置") },
+            readData: { _ in Data([0xff]) })
+        XCTAssertThrowsError(try invalid.synchronizeProviderDefinitions(config: config))
         var configWriteAttempts = 0
         let service = CodexSyncService(
             writeSecureFile: { data, url in

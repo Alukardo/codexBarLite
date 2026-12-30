@@ -1,9 +1,159 @@
 import CFNetwork
 import Foundation
 import Network
+import os
 import XCTest
 
 final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
+    func testQuotaWaitNormalizesThreadWithoutTreatingWindowAsThread() async throws {
+        let service = makeService()
+        let held = primaryQuotaReserveAccount("held")
+        let empty = primaryQuotaReserveAccount("empty", used: 100, active: false)
+        service.updateState(accounts: [held, empty], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                            reserveActiveAccountQuota: true)
+        let id = UUID().uuidString.lowercased()
+        let seen = expectation(description: "仅确认线程触发一次续跑")
+        seen.assertForOverFulfill = true
+        let identity = ObjectIdentifier(service)
+        let token = NotificationCenter.default.addObserver(forName: .poolQuotaInterrupted, object: nil, queue: nil) { note in
+            guard let sender = note.object as? OpenAIAccountGatewayService, ObjectIdentifier(sender) == identity else { return }
+            XCTAssertEqual(note.userInfo?["threadID"] as? String, id)
+            seen.fulfill()
+        }
+        defer { NotificationCenter.default.removeObserver(token) }
+        for headers in [["session_id": id + ":419"], ["session_id": id + ":bad"], ["x-codex-window-id": id]] {
+            let result = try await service.postResponsesProbeForTesting(request: .init(method: "POST", path: "/v1/responses",
+                headers: headers, body: Data("{}".utf8)))
+            XCTAssertEqual(result.statusCode, 429)
+            XCTAssertTrue(String(decoding: result.body, as: UTF8.self).contains("usage_limit_exceeded"))
+        }
+        await fulfillment(of: [seen], timeout: 1)
+    }
+
+    func testRetryRechecksSpareAndOlderFailureCannotClearNewBinding() async throws {
+        let service = makeService()
+        let a = primaryQuotaReserveAccount("a", used: 5)
+        let b = primaryQuotaReserveAccount("b", used: 10, active: false)
+        let c = primaryQuotaReserveAccount("c", used: 30, active: false)
+        let order = PoolLoginPolicy(manualOrder: ["a","b","c"])
+        service.updateState(accounts: [a,b,c], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway, loginPolicy: order)
+        let old = ParsedGatewayRequest(method: "POST", path: "/v1/responses", headers: ["session_id":"key"], body: Data("{}".utf8))
+        MockURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        _ = try await postToGateway(service: service, stickyKey: "key", body: "{}")
+        MockURLProtocol.handler = { request in
+            let id = request.value(forHTTPHeaderField: "chatgpt-account-id")
+            XCTAssertNotEqual(id, b.remoteAccountId)
+            if id == a.remoteAccountId {
+                var drained = b
+                drained.primaryUsedPercent = 100
+                service.updateState(accounts: [a,drained,c], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway, loginPolicy: order)
+            }
+            let status = id == a.remoteAccountId ? 401 : 200
+            return (HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!, Data((id ?? "").utf8))
+        }
+        let result = try await service.postResponsesProbeForTesting(request: old)
+        XCTAssertEqual(String(decoding: result.body, as: UTF8.self), c.remoteAccountId)
+        XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "a")
+    }
+
+    func testCompressedTurnAndIdleSocketFollowSameOrder() async throws {
+        let service = makeService()
+        let a = primaryQuotaReserveAccount("a", used: 5)
+        let b = primaryQuotaReserveAccount("b", used: 10, active: false)
+        service.updateState(accounts: [a,b], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                            loginPolicy: .init(manualOrder: ["a","b"]))
+        MockURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        _ = try await postToGateway(service: service, stickyKey: "key", body: #"{"input":"start"}"#, turnID: "one")
+        service.updateState(accounts: [a,b], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                            loginPolicy: .init(manualOrder: ["b","a"]))
+        func target(_ text: String, busy: Bool = false) -> String? {
+            service.socketTargetForTesting(Data(text.utf8), key: "key", current: "a", busy: busy)
+        }
+        let next = #"{"type":"response.create","turn_id":"two","input":"next"}"#
+        XCTAssertEqual(target(next), "b")
+        XCTAssertNil(target(next, busy: true))
+        XCTAssertEqual(target(#"{"type":"response.create","turn_id":"one","input":"retry"}"#), "a")
+        XCTAssertEqual(target(#"{"type":"response.create","input":[{"type":"function_call_output"}]}"#), "a")
+        XCTAssertEqual(target(#"{"type":"response.create","input":"next","previous_response_id":"private"}"#), "a")
+        let compressed = try XCTUnwrap(Data(base64Encoded: "KLUv/QRYgQAAeyJpbnB1dCI6Im5leHQifaZ/mcY="))
+        let req = ParsedGatewayRequest(method: "POST", path: "/v1/responses",
+            headers: ["session_id":"key","content-encoding":"zstd","x-codex-turn-id":"two"], body: compressed)
+        XCTAssertEqual(String(decoding: req.routingRequest().body, as: UTF8.self), #"{"input":"next"}"#)
+        _ = try await service.postResponsesProbeForTesting(request: req)
+        XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "b")
+    }
+
+    #if DEBUG
+    func testLoopbackSocketMovesOnlyBetweenTurns() async throws {
+        let options = NWProtocolWebSocket.Options()
+        options.autoReplyPing = true
+        let params = NWParameters.tcp
+        params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+        params.defaultProtocolStack.applicationProtocols.insert(options, at: 0)
+        let listener = try NWListener(using: params)
+        let queue = DispatchQueue(label: "test.loopback.ws")
+        let count = OSAllocatedUnfairLock(initialState: 0)
+        listener.newConnectionHandler = { client in
+            let index = count.withLock { $0 += 1; return $0 }
+            client.start(queue: queue)
+            @Sendable func receive() {
+                client.receiveMessage { data, context, _, error in
+                    guard error == nil, data != nil else { client.cancel(); return }
+                    let meta = context?.protocolMetadata(definition: NWProtocolWebSocket.definition) as? NWProtocolWebSocket.Metadata
+                    guard meta?.opcode == .text else { receive(); return }
+                    let frame = NWProtocolWebSocket.Metadata(opcode: .text)
+                    let context = NWConnection.ContentContext(identifier: "reply", metadata: [frame])
+                    let response = "{\"type\":\"response.completed\",\"socket\":\(index)}"
+                    client.send(content: Data(response.utf8), contentContext: context, isComplete: true,
+                                completion: .contentProcessed { _ in receive() })
+                }
+            }
+            receive()
+        }
+        listener.start(queue: queue)
+        defer { listener.cancel() }
+        for _ in 0..<100 where (listener.port?.rawValue ?? 0) == 0 { try await Task.sleep(nanoseconds: 20_000_000) }
+        let upstream = try XCTUnwrap(listener.port)
+        var runtime = OpenAIAccountGatewayRuntimeConfiguration.live
+        runtime.port = UInt16(46000 + ProcessInfo.processInfo.processIdentifier % 1000)
+        runtime.upstreamResponsesURL = URL(string: "ws://127.0.0.1:\(upstream.rawValue)/responses")!
+        let service = OpenAIAccountGatewayService(runtimeConfiguration: runtime)
+        defer { service.stop() }
+        func order(_ ids: [String]) {
+            service.updateState(accounts: [routingTestAccount("a"), routingTestAccount("b")],
+                                quotaSortSettings: .init(), accountUsageMode: .aggregateGateway, loginPolicy: .init(manualOrder: ids))
+        }
+        order(["a","b"])
+        service.startIfNeeded()
+        for _ in 0..<100 where !service.isRouteListenerReady { try await Task.sleep(nanoseconds: 20_000_000) }
+        var request = URLRequest(url: URL(string: "ws://127.0.0.1:\(runtime.port)/v1/responses")!)
+        request.setValue("socket-test", forHTTPHeaderField: "session_id")
+        let client = URLSession.shared.webSocketTask(with: request)
+        client.resume()
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 10_000_000_000)
+            guard !Task.isCancelled else { return }
+            client.cancel(with: .goingAway, reason: nil)
+        }
+        defer { timeout.cancel(); client.cancel(with: .normalClosure, reason: nil) }
+        func send(_ frame: String, socket: Int, id: String) async throws {
+            try await client.send(.string(frame))
+            guard case .string(let reply) = try await client.receive() else { return XCTFail("无文本响应") }
+            XCTAssertTrue(reply.contains("\"socket\":\(socket)"), reply)
+            XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, id)
+        }
+        try await send(#"{"type":"response.create","input":"start","turn_id":"1"}"#, socket: 1, id: "a")
+        order(["b","a"])
+        try await send(#"{"type":"response.create","input":[{"type":"function_call_output"}]}"#, socket: 1, id: "a")
+        try await send(#"{"type":"response.create","input":"next","turn_id":"2"}"#, socket: 2, id: "b")
+        try await send(#"{"type":"response.create","input":"retry","turn_id":"2"}"#, socket: 2, id: "b")
+    }
+    #endif
+
     func testEstablishedSocketRejectsBlockedAndExhaustedAccount() throws {
         let service = makeService()
         var a = primaryQuotaReserveAccount("a",used: 10)
@@ -2912,7 +3062,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             let response = try await self.postToGateway(
                 service: service, stickyKey: "reserve-toggle", body: #"{"model":"gpt-5.6-sol","input":"ping"}"#
             )
-            XCTAssertEqual(response.statusCode, enabled ? 503 : 200)
+            XCTAssertEqual(response.statusCode, enabled ? 429 : 200)
         }
         XCTAssertEqual(observedQueue.sync { forwardedAuthorizations }, ["Bearer token-active", "Bearer token-active"])
     }
@@ -3094,7 +3244,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             stickyKey: "reserve-hard-lock",
             body: #"{"model":"gpt-5.6-sol","input":"ping"}"#
         )
-        XCTAssertEqual(response.statusCode, 503)
+        XCTAssertEqual(response.statusCode, 429)
         XCTAssertNil(service.currentRoutedAccountIDForTesting())
     }
 
@@ -4159,7 +4309,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             service.updateState(accounts: [active, exhausted], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
                 reserveActiveAccountQuota: enabled)
             let response = try await self.postToGateway(service: service, stickyKey: "reserve-toggle", body: body)
-            XCTAssertEqual(response.statusCode, enabled ? 503 : 200)
+            XCTAssertEqual(response.statusCode, enabled ? 429 : 200)
         }
         XCTAssertEqual(observedQueue.sync { upstreamCalls }, 2)
     }
@@ -4190,8 +4340,8 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
     func testPrimaryQuotaReserveAppliesOnlyToActiveFiveHourAggregateAccountAtThreshold() async throws {
         let cases: [(Double, Bool, Int?, CodexBarOpenAIAccountUsageMode, Int)] = [
             (94.9, true, 18_000, .aggregateGateway, 200),
-            (95, true, 18_000, .aggregateGateway, 503),
-            (99, true, 18_000, .aggregateGateway, 503),
+            (95, true, 18_000, .aggregateGateway, 429),
+            (99, true, 18_000, .aggregateGateway, 429),
             (95, false, 18_000, .aggregateGateway, 200),
             (95, true, 604_800, .aggregateGateway, 200),
             (95, true, nil, .aggregateGateway, 200),
@@ -4226,22 +4376,22 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         XCTAssertEqual(running.statusCode, 200)
         XCTAssertEqual(running.body, "already-running")
         let next = try await self.postToGateway(service: service, stickyKey: "running", body: body)
-        XCTAssertEqual(next.statusCode, 503)
+        XCTAssertEqual(next.statusCode, 429)
     }
 
     func testCustomPrimaryQuotaReserveUsesConfiguredRemainingPercentageAndPreservesScope() async throws {
         let cases: [(Double, Bool, Int?, CodexBarOpenAIAccountUsageMode, Bool, Int, Int)] = [
             (79.9, true, 18_000, .aggregateGateway, true, 20, 200),
-            (80, true, 18_000, .aggregateGateway, true, 20, 503),
-            (85, true, 18_000, .aggregateGateway, true, 20, 503),
+            (80, true, 18_000, .aggregateGateway, true, 20, 429),
+            (85, true, 18_000, .aggregateGateway, true, 20, 429),
             (85, true, 18_000, .aggregateGateway, false, 20, 200),
             (85, false, 18_000, .aggregateGateway, true, 20, 200),
             (85, true, 604_800, .aggregateGateway, true, 20, 200),
             (85, true, nil, .aggregateGateway, true, 20, 200),
             (85, true, 18_000, .switchAccount, true, 20, 200),
             (98.9, true, 18_000, .aggregateGateway, true, -10, 200),
-            (99, true, 18_000, .aggregateGateway, true, -10, 503),
-            (0, true, 18_000, .aggregateGateway, true, 150, 503),
+            (99, true, 18_000, .aggregateGateway, true, -10, 429),
+            (0, true, 18_000, .aggregateGateway, true, 150, 429),
         ]
         for (used, active, window, mode, enabled, percent, expectedStatus) in cases {
             let service = self.makeService()

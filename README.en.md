@@ -1,4 +1,4 @@
-# codexBarLite 1.0.8
+# codexBarLite 1.0.9
 
 A Codex-only macOS menu bar utility based on [Build 86](https://github.com/Alukardo/codexbar-ALK/releases/tag/v2.0.4-86) and [lizhelang/codexbar](https://github.com/lizhelang/codexbar). See [the Chinese guide](README.md).
 
@@ -10,7 +10,7 @@ For HTTP streaming, new sessions and new user turns prefer the first available a
 
 Automatic rotation preserves the pool model and each account’s manual preference. The menu shows the latest gateway request model when it differs from the default. On HTTP failover, the gateway drops a previous response reference only when the session, response ID and complete history prefix match. It keeps up to 128 in-memory digests for matching within six hours. Incremental requests may require the client to resend history.
 
-Optional desktop continuation is off by default under Accounts and routing. Only verified quota failures seen by the pool and the original desktop thread qualify. The app checks the latest turn, queue, tool status, project, folder and permissions before asking the original thread to continue. It waits up to seven days. Turning it off cancels waiting checks. Check queued messages in the original thread. Uncertain submissions are never retried automatically. Automatic pool transport prefers HTTP streaming. Explicit WebSocket connections may need to reconnect.
+Optional desktop continuation is off by default under Accounts and routing. Only verified quota failures seen by the pool and the original desktop thread qualify. The app checks the latest turn, queue, tool status, project, folder and permissions before asking the original thread to continue. It waits up to seven days. Turning it off cancels waiting checks. Check queued messages in the original thread. Uncertain submissions are never retried automatically. Automatic pool transport prefers HTTP streaming. An idle WebSocket can switch upstream accounts on a self-contained new user turn while keeping the client connected. When all eligible accounts are exhausted or at their reserve, the gateway returns HTTP 429 and protects the reserve.
 
 Quit the full version before installing Lite. The two builds share an app identity, account storage and one `~/.codex`. Reinstall Build 86 to return to cross-tool monitoring, cost history, exports and device sync. Lite leaves existing monitoring files in place.
 

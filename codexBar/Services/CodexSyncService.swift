@@ -42,7 +42,7 @@ struct CodexSyncService: CodexSynchronizing {
     private let backupFileIfPresent: (URL, URL) throws -> Void
     private let writeSecureFile: (Data, URL) throws -> Void
     private let readString: (URL) -> String?
-    private let readData: (URL) -> Data?
+    private let readData: (URL) throws -> Data?
     private let fileExists: (URL) -> Bool
     private let removeFileIfPresent: (URL) throws -> Void
     private let loadServiceTierCatalog: () -> CodexServiceTierCatalog?
@@ -101,8 +101,9 @@ struct CodexSyncService: CodexSynchronizing {
         readString: @escaping (URL) -> String? = { url in
             try? String(contentsOf: url, encoding: .utf8)
         },
-        readData: @escaping (URL) -> Data? = { url in
-            try? Data(contentsOf: url)
+        readData: @escaping (URL) throws -> Data? = { url in
+            do { return try Data(contentsOf: url) }
+            catch CocoaError.fileReadNoSuchFile { return nil }
         },
         fileExists: @escaping (URL) -> Bool = { url in
             FileManager.default.fileExists(atPath: url.path)
@@ -156,13 +157,13 @@ struct CodexSyncService: CodexSynchronizing {
     func synchronize(config: CodexBarConfig) throws {
         let route = try CodexRouteResolver.resolve(config: config)
 
-        let previousAuthData = self.readData(CodexPaths.authURL)
-        let previousTomlData = self.readData(CodexPaths.configTomlURL)
-        let existingTomlText = self.readString(CodexPaths.configTomlURL) ?? ""
+        let authData = try self.renderAuthJSON(route: route)
+        let previousAuthData = authData == nil ? nil : try self.readData(CodexPaths.authURL)
+        let previousTomlData = try self.readData(CodexPaths.configTomlURL)
+        let existingTomlText = try self.configText(previousTomlData)
 
         let directive = self.webSocketSupportDirective(config, route)
         let modelProviderName = self.modelProviderName(for: route, directive: directive)
-        let authData = try self.renderAuthJSON(route: route)
         let renderedToml = try self.renderConfigTOML(
             config: config,
             existingText: existingTomlText,
@@ -184,7 +185,7 @@ struct CodexSyncService: CodexSynchronizing {
                 guard matchesLogin(route) else { throw CodexSyncError.loginMismatch }
             }
             try self.writeSecureFile(tomlData, CodexPaths.configTomlURL)
-            guard self.readData(CodexPaths.configTomlURL) == tomlData else {
+            guard try self.readData(CodexPaths.configTomlURL) == tomlData else {
                 throw CocoaError(.fileReadCorruptFile)
             }
             if let authData {
@@ -197,16 +198,25 @@ struct CodexSyncService: CodexSynchronizing {
                 }
             }
         } catch {
+            var rollbackError: Error?
             if authData != nil {
-                try? self.restoreSnapshot(previousAuthData, at: CodexPaths.authURL)
+                do { try self.restoreSnapshot(previousAuthData, at: CodexPaths.authURL) }
+                catch { rollbackError = error }
             }
-            try? self.restoreSnapshot(previousTomlData, at: CodexPaths.configTomlURL)
+            try self.restoreSnapshot(previousTomlData, at: CodexPaths.configTomlURL)
+            if let rollbackError { throw rollbackError }
             throw error
         }
     }
 
+    private func configText(_ data: Data?) throws -> String {
+        guard let data else { return "" }
+        guard let text = String(data: data, encoding: .utf8) else { throw CocoaError(.fileReadCorruptFile) }
+        return text
+    }
+
     func synchronizeProviderDefinitions(config: CodexBarConfig) throws {
-        let existing = self.readString(CodexPaths.configTomlURL) ?? ""
+        let existing = try configText(readData(CodexPaths.configTomlURL))
         let route: ResolvedCodexRoute?
         do {
             route = try CodexRouteResolver.resolve(config: config)
@@ -276,7 +286,7 @@ struct CodexSyncService: CodexSynchronizing {
     private func matchesLogin(_ route: ResolvedCodexRoute) -> Bool {
         // An unpinned relay does not own the ChatGPT login.
         guard route.authAccount.kind == .oauthTokens else { return true }
-        guard let data = readData(CodexPaths.authURL),
+        guard let data = try? readData(CodexPaths.authURL),
               let auth = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               auth["auth_mode"] as? String == "chatgpt",
               let tokens = auth["tokens"] as? [String: Any],
@@ -296,7 +306,7 @@ struct CodexSyncService: CodexSynchronizing {
     }
 
     private func hasUsableOpenAIOAuth() -> Bool {
-        guard let data = self.readData(CodexPaths.authURL),
+        guard let data = try? self.readData(CodexPaths.authURL),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               object["auth_mode"] as? String == "chatgpt",
               object["OPENAI_API_KEY"] is NSNull,
