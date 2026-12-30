@@ -129,14 +129,6 @@ struct CodexAccountQuotaView: View {
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
 
-            Text(Self.compactResetDescription(window.resetAt, now: self.now))
-                .minimumScaleFactor(0.85)
-                .font(MenuSurface.font(size: 9, design: .monospaced))
-                .foregroundColor(.secondary)
-                .lineLimit(1)
-
-            Spacer(minLength: 2)
-
             if let percent = window.percent {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
@@ -147,7 +139,7 @@ struct CodexAccountQuotaView: View {
                             .frame(width: max(0, geo.size.width * min(percent, 100) / 100))
                     }
                 }
-                .frame(width: 76, height: 5)
+                .frame(height: 5)
                 .accessibilityHidden(true)
 
                 Text("\(Int(percent))%")
@@ -155,6 +147,7 @@ struct CodexAccountQuotaView: View {
                     .foregroundColor(remaining <= 0 ? .red : .primary)
                     .frame(width: 34, alignment: .trailing)
             } else {
+                Spacer(minLength: 2)
                 Text(L.zh ? "额度未知" : "Quota unknown")
                     .font(MenuSurface.font(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(MenuSurface.muted)
@@ -162,6 +155,7 @@ struct CodexAccountQuotaView: View {
             }
         }
         .accessibilityElement(children: .combine)
+        .accessibilityHint(Self.compactResetDescription(window.resetAt, now: now))
         .accessibilityIdentifier(self.identifier("window.\(window.id)"))
     }
 

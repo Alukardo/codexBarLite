@@ -27,9 +27,9 @@ final class CodexAccountQuotaViewTests: XCTestCase {
                 $0.accessibilityIdentifier() == "codexbar.codex-quota.\(account.id).\(detail)"
             }, detail)
         }
-        XCTAssertTrue(text.contains("4h 0m"), text)
-        XCTAssertTrue(text.contains("6d 0h"), text)
-        XCTAssertTrue(text.contains("5d 0h"), text)
+        XCTAssertFalse(text.contains("4h 0m"), text)
+        XCTAssertFalse(text.contains("6d 0h"), text)
+        XCTAssertFalse(text.contains("5d 0h"), text)
         XCTAssertTrue(text.contains(L.justUpdated), text)
         XCTAssertEqual(view.resetCount, 2)
     }

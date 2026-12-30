@@ -1000,7 +1000,7 @@ struct MenuBarView: View {
             ForEach(groups) { group in
                 if group.id != groups.first?.id { MenuSurface.line.frame(height: 1) }
                 VStack(alignment: .leading, spacing: 2) {
-                    if group.accounts.count > 1 || group.representativeAccount.map({
+                    if group.headerQuotaRemark(now: now) != nil || group.accounts.count > 1 || group.representativeAccount.map({
                         self.accountIdentity($0) != self.privacyLabel($0.displayIdentifier)
                     }) == true {
                         if let copyableEmail = OpenAIAccountPresentation.copyableAccountGroupEmail(group.email) {
@@ -1062,6 +1062,14 @@ struct MenuBarView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .layoutPriority(1)
+
+            if let reset = group.headerQuotaRemark(now: now) {
+                Text(reset)
+                    .font(MenuSurface.font(size: 10, weight: .medium))
+                    .monospacedDigit()
+                    .foregroundStyle(.orange)
+                    .fixedSize()
+            }
 
             if let copiedConfirmation = OpenAIAccountPresentation.accountGroupCopyConfirmationText(
                 groupEmail: group.email,
