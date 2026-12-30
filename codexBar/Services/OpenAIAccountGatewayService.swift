@@ -1113,7 +1113,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 listener.newConnectionHandler = { [weak self] connection in
                     guard let self else { return }
                     connection.start(queue: self.listenerQueue)
-                    self.receiveRequest(on: connection, accumulated: Data())
+                    self.receiveRequest(on: connection, buffer: RequestBuffer())
                 }
                 listener.stateUpdateHandler = { [weak self, weak listener] state in
                     guard let self, let listener, self.listener === listener else { return }
@@ -1227,7 +1227,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         return removed
     }
 
-    private func receiveRequest(on connection: NWConnection, accumulated: Data) {
+    // 仅由该连接串行的 receive 回调访问。按实际收包增长，不按对端声明的长度提前分配。
+    private final class RequestBuffer: @unchecked Sendable {
+        var bytes = Data()
+        var expectedSize = 0
+    }
+
+    private func receiveRequest(on connection: NWConnection, buffer: RequestBuffer) {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 131_072) { [weak self] data, _, isComplete, error in
             guard let self else { return }
 
@@ -1237,12 +1243,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 return
             }
 
-            var combined = accumulated
-            if let data {
-                combined.append(data)
-            }
-
-            if let request = self.parseRequest(from: combined) {
+            if let data { buffer.bytes.append(data) }
+            if buffer.bytes.count >= buffer.expectedSize,
+               let request = self.parseRequest(from: buffer.bytes, buffer: buffer) {
                 self.handle(request: request, on: connection)
                 return
             }
@@ -1252,11 +1255,11 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 return
             }
 
-            self.receiveRequest(on: connection, accumulated: combined)
+            self.receiveRequest(on: connection, buffer: buffer)
         }
     }
 
-    private func parseRequest(from data: Data) -> ParsedGatewayRequest? {
+    private func parseRequest(from data: Data, buffer: RequestBuffer? = nil) -> ParsedGatewayRequest? {
         let delimiter = Data("\r\n\r\n".utf8)
         guard let headerRange = data.range(of: delimiter) else { return nil }
 
@@ -1278,7 +1281,11 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
 
         let contentLength = Int(headers["content-length"] ?? "") ?? 0
         let bodyOffset = headerRange.upperBound
-        guard contentLength >= 0, contentLength <= data.count - bodyOffset else { return nil }
+        guard contentLength >= 0, contentLength <= Int.max - bodyOffset else { return nil }
+        guard contentLength <= data.count - bodyOffset else {
+            buffer?.expectedSize = bodyOffset + contentLength
+            return nil
+        }
 
         let body = data.subdata(in: bodyOffset..<(bodyOffset + contentLength))
         return ParsedGatewayRequest(
@@ -1709,6 +1716,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         }
     }
 
+    private func gatewayFailureBody(_ failure: OpenAIAccountGatewayUpstreamFailure?) -> String {
+        if let error = failure?.underlyingError as NSError?, error.domain == NSURLErrorDomain,
+           error.code == URLError.secureConnectionFailed.rawValue {
+            return #"{"error":{"code":"upstream_tls_error","message":"codexbar could not establish a secure connection to the upstream service."}}"#
+        }
+        return #"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#
+    }
+
     private func forwardResponsesRequest(
         _ request: ParsedGatewayRequest,
         on connection: NWConnection,
@@ -1721,10 +1736,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 let pool = self.snapshot()
                 let blocked = self.trafficSnapshot().exhausted
                 let usable = pool.accounts.filter { !$0.isSuspended && !$0.tokenExpired }
-                if route == .responses, pool.accountUsageMode == .aggregateGateway, !usable.isEmpty,
+                if (route == .responses || route == .compact), pool.accountUsageMode == .aggregateGateway, !usable.isEmpty,
                    usable.allSatisfy({ $0.quotaExhausted || blocked.contains($0.accountId) }) {
-                    self.noteQuotaInterruption(.init(exhausted: true, message: nil, retryAt: nil),
-                                               threadID: self.stickySessionKey(for: request, route: route))
+                    // 压缩请求可能只带缓存键，不用它触发原线程续跑。
+                    if route == .responses {
+                        self.noteQuotaInterruption(.init(exhausted: true, message: nil, retryAt: nil),
+                                                   threadID: self.stickySessionKey(for: request, route: route))
+                    }
                     self.sendJSONResponse(on: connection, statusCode: 429,
                         body: #"{"error":{"type":"usage_limit_reached","code":"usage_limit_exceeded","message":"All pool accounts have exhausted their quota."}}"#)
                     return
@@ -1735,22 +1753,32 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     body: #"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#
                 )
             },
-            onSyntheticGatewayFailure: {
+            onSyntheticGatewayFailure: { failure in
                 self.sendJSONResponse(
                     on: connection,
                     statusCode: 502,
-                    body: #"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#
+                    body: self.gatewayFailureBody(failure)
                 )
             }
         ) { response, bytes, account, stickyKey, allowInBandFailover, sent in
-            let disposition = try await self.stream(
-                result: (response, bytes),
-                request: route == .responses ? sent : nil,
-                account: account,
-                stickyKey: stickyKey,
-                to: connection,
-                allowInBandFailover: allowInBandFailover
-            )
+            let disposition: OpenAIAccountGatewayPOSTDisposition
+            do {
+                disposition = try await self.stream(
+                    result: (response, bytes),
+                    request: route == .responses ? sent : nil,
+                    account: account,
+                    stickyKey: stickyKey,
+                    to: connection,
+                    allowInBandFailover: allowInBandFailover
+                )
+            } catch let early as OpenAIAccountGatewayPreBytePOSTFailure {
+                throw early
+            } catch {
+                // 已尝试向下游写入，禁止追加第二份 HTTP 响应、重新绑定或重放。
+                self.reportPOSTFailureDiagnostic(route: route, failure: self.resolvedPOSTFailure(from: error))
+                connection.cancel()
+                return .completed((), bindSticky: false)
+            }
             switch disposition {
             case .streamed(let bindSticky):
                 return .completed((), bindSticky: bindSticky)
@@ -2240,7 +2268,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         _ request: ParsedGatewayRequest,
         route: OpenAIAccountGatewayResponsesRoute,
         onNoCandidates: () -> Success,
-        onSyntheticGatewayFailure: () -> Success,
+        onSyntheticGatewayFailure: (OpenAIAccountGatewayUpstreamFailure?) -> Success,
         consumeResult: (
             _ response: HTTPURLResponse,
             _ bytes: URLSession.AsyncBytes,
@@ -2349,7 +2377,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                         usedStickyContextRecovery = true
                         continue
                     }
-                    return onSyntheticGatewayFailure()
+                    return onSyntheticGatewayFailure(failure)
                 }
             } catch {
                 let failure = self.resolvedPOSTFailure(from: error)
@@ -2381,11 +2409,11 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     usedStickyContextRecovery = true
                     continue
                 }
-                return onSyntheticGatewayFailure()
+                return onSyntheticGatewayFailure(failure)
             }
         }
 
-        return onSyntheticGatewayFailure()
+        return onSyntheticGatewayFailure(nil)
     }
 
     private func shouldBindStickyAfterPOSTCompletion(
@@ -3584,11 +3612,11 @@ extension OpenAIAccountGatewayService {
                     body: Data(#"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#.utf8)
                 )
             },
-            onSyntheticGatewayFailure: {
+            onSyntheticGatewayFailure: { failure in
                 OpenAIAccountGatewayTestResponse(
                     statusCode: 502,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(#"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#.utf8)
+                    body: Data(self.gatewayFailureBody(failure).utf8)
                 )
             }
         ) { _, _, _, _, _, _ in
@@ -3617,11 +3645,11 @@ extension OpenAIAccountGatewayService {
                     body: Data(#"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#.utf8)
                 )
             },
-            onSyntheticGatewayFailure: {
+            onSyntheticGatewayFailure: { failure in
                 OpenAIAccountGatewayTestResponse(
                     statusCode: 502,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(#"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#.utf8)
+                    body: Data(self.gatewayFailureBody(failure).utf8)
                 )
             }
         ) { response, bytes, account, stickyKey, allowInBandFailover, _ in

@@ -26,6 +26,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let upstreamServer = try ScriptedLocalHTTPResponseServer { request in
             let who = request.headers["chatgpt-account-id"] ?? "?"
             let body = String(decoding: request.body, as: UTF8.self)
+            if body.contains("drop-partial") { return .partialThenClose }
             if body.contains("stop-"+who) {
                 let wait = 60
                 let failure = "{\"error\":{\"code\":\"usage_limit_exceeded\",\"retry_after\":\(wait)}}"
@@ -161,10 +162,21 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
             XCTAssertEqual((saved[hints+owner] as? [String:String])?["shared"], "/repo/A")
         }
         XCTAssertEqual(try Data(contentsOf:file),Data("history-seed".utf8))
+        let n = upstreamServer.requests.count
+        let truncated = try await postToRunningGateway(port: port, stickyKey: "shared",
+            body: #"{"model":"gpt-5.5","input":"drop-partial"}"#)
+        XCTAssertEqual(truncated.statusCode, 200)
+        XCTAssertTrue(truncated.body.contains("partial"))
+        XCTAssertFalse(truncated.body.contains("HTTP/1.1"))
+        XCTAssertEqual(upstreamServer.requests.count, n + 1)
         let last = try await post("stop-C")
         XCTAssertEqual(last,429)
         let empty = try await post("pool-empty")
         XCTAssertEqual(empty,429)
+        let compact = try await postToRunningGateway(port: port, path: "/v1/responses/compact",
+                                                     stickyKey: "shared", body: #"{"input":[]}"#)
+        XCTAssertEqual(compact.statusCode, 429)
+        XCTAssertTrue(compact.body.contains("usage_limit_exceeded"))
     }
 
     func testDefaultServiceUsesDedicatedUpstreamSessionConfiguration() {
@@ -1542,6 +1554,16 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         self.assertNormalizedBody(observed.4[0], expectedText: "hello", expectedServiceTier: "priority")
         self.assertNormalizedBody(observed.4[1], expectedText: "hello", expectedServiceTier: "priority")
         self.assertNormalizedBody(observed.4[2], expectedText: "again", expectedServiceTier: "priority")
+    }
+
+    func testTLSFailureIsDistinctFromExhaustion() async throws {
+        let service = makeService()
+        service.updateState(accounts: [routingTestAccount("a")], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway)
+        MockURLProtocol.handler = { _ in throw URLError(.secureConnectionFailed) }
+        let response = try await postToGateway(service: service, stickyKey: "tls", body: #"{"input":"test"}"#)
+        XCTAssertEqual(response.statusCode, 502)
+        XCTAssertTrue(response.body.contains("upstream_tls_error"))
+        XCTAssertTrue(service.trafficSnapshot().exhausted.isEmpty)
     }
 
     func testResponsesPOSTTransportFailureDoesNotFailoverAcrossAccounts() async throws {
@@ -4853,6 +4875,7 @@ private struct ScriptedHTTPRequest: Equatable {
 }
 
 private enum ScriptedHTTPResponseAction {
+    case partialThenClose
     case respond(statusCode: Int, contentType: String, body: Data)
     case closeAfterHeaders(statusCode: Int, contentType: String, declaredContentLength: Int)
 }
@@ -4941,6 +4964,14 @@ private final class ScriptedLocalHTTPResponseServer {
     private func send(_ action: ScriptedHTTPResponseAction, on connection: NWConnection) {
         let payload: Data
         switch action {
+        case .partialThenClose:
+            let part = Data("data: {\"type\":\"response.output_text.delta\",\"delta\":\"partial\"}\n\n".utf8)
+            payload = self.httpResponseData(statusCode: 200, contentType: "text/event-stream",
+                                            contentLength: part.count + 200, body: part)
+            connection.send(content: payload, completion: .contentProcessed { _ in
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { connection.cancel() }
+            })
+            return
         case .respond(let statusCode, let contentType, let body):
             payload = self.httpResponseData(
                 statusCode: statusCode,
