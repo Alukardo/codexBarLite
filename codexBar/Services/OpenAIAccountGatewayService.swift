@@ -44,6 +44,10 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
         let model: String
         let time: Date
     }
+    enum Issue: Equatable, Sendable {
+        case tls, network, interrupted, noAccount, quota, http(Int)
+    }
+    var issue: Issue?
     var lastRequest: Request?
     var active: Set<String> = []
     var blocked: Set<String> = []
@@ -1038,6 +1042,18 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         }
     }
 
+    // 仅供状态行显示，不参与选路。成功后清除，不保存请求内容。
+    private var lastIssue: (GatewayTraffic.Issue, Date)?
+
+    private func showIssue(_ issue: GatewayTraffic.Issue?) {
+        let changed = stateQueue.sync {
+            let previous = lastIssue?.0
+            lastIssue = issue.map { ($0, Date()) }
+            return previous != issue
+        }
+        if changed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
+    }
+
     private func trackStatus(_ id: String, _ status: Int) {
         stateQueue.sync {
             self.recentFailures[id] = status >= 400 ? (status, Date()) : nil
@@ -1051,7 +1067,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
             let exhausted = blocked.filter { self.runtimeBlockedAccounts[$0]?.exhausted == true }
-            return GatewayTraffic(lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
+            let issue = self.lastIssue.flatMap { now.timeIntervalSince($0.1) < 300 ? $0.0 : nil }
+            return GatewayTraffic(issue: issue, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
     }
 
@@ -1138,6 +1155,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 self.ready = false
                 self.historyProofs.removeAll()
                 self.lastRequest = nil
+                self.lastIssue = nil
                 self.pendingRoutes.removeAll()
             }
         }
@@ -1158,6 +1176,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         let proxiesInUse = Set(Array(filteredProxyByAccountID.values) + [defaultProxy].compactMap { $0 })
         self.stateQueue.async {
             self.recentFailures = self.recentFailures.filter { knownIDs.contains($0.key) }
+            if self.accountUsageMode != accountUsageMode { self.lastIssue = nil }
             self.loginPolicy = loginPolicy
             self.accounts = accounts
             self.quotaSortSettings = quotaSortSettings
@@ -1717,9 +1736,13 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     }
 
     private func gatewayFailureBody(_ failure: OpenAIAccountGatewayUpstreamFailure?) -> String {
-        if let error = failure?.underlyingError as NSError?, error.domain == NSURLErrorDomain,
-           error.code == URLError.secureConnectionFailed.rawValue {
+        let error = failure?.underlyingError as NSError?
+        if error?.domain == NSURLErrorDomain, error?.code == URLError.secureConnectionFailed.rawValue {
+            showIssue(.tls)
             return #"{"error":{"code":"upstream_tls_error","message":"codexbar could not establish a secure connection to the upstream service."}}"#
+        }
+        if error?.code != URLError.cancelled.rawValue {
+            showIssue(error?.domain == NSURLErrorDomain && failure?.failureClass == .transport ? .network : .http(502))
         }
         return #"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#
     }
@@ -1738,6 +1761,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 let usable = pool.accounts.filter { !$0.isSuspended && !$0.tokenExpired }
                 if (route == .responses || route == .compact), pool.accountUsageMode == .aggregateGateway, !usable.isEmpty,
                    usable.allSatisfy({ $0.quotaExhausted || blocked.contains($0.accountId) }) {
+                    self.showIssue(.quota)
                     // 压缩请求可能只带缓存键，不用它触发原线程续跑。
                     if route == .responses {
                         self.noteQuotaInterruption(.init(exhausted: true, message: nil, retryAt: nil),
@@ -1747,6 +1771,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                         body: #"{"error":{"type":"usage_limit_reached","code":"usage_limit_exceeded","message":"All pool accounts have exhausted their quota."}}"#)
                     return
                 }
+                self.showIssue(.noAccount)
                 self.sendJSONResponse(
                     on: connection,
                     statusCode: 503,
@@ -1775,12 +1800,19 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 throw early
             } catch {
                 // 已尝试向下游写入，禁止追加第二份 HTTP 响应、重新绑定或重放。
+                self.showIssue(.interrupted)
                 self.reportPOSTFailureDiagnostic(route: route, failure: self.resolvedPOSTFailure(from: error))
                 connection.cancel()
                 return .completed((), bindSticky: false)
             }
             switch disposition {
             case .streamed(let bindSticky):
+                if bindSticky {
+                    self.showIssue(response.statusCode < 400 ? nil : .http(response.statusCode))
+                } else {
+                    let exhausted = self.trafficSnapshot().exhausted.contains(account.accountId)
+                    self.showIssue(exhausted ? .quota : .http(429))
+                }
                 return .completed((), bindSticky: bindSticky)
             case .accountSignal:
                 return .retryNextCandidate

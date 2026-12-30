@@ -153,10 +153,10 @@ enum L {
     static var settingsUsagePageTitle: String { zh ? "用量设置" : "Usage Settings" }
     static var settingsUpdatesPageTitle: String { zh ? "更新" : "Updates" }
     static var settingsUpdatesPageHint: String {
-        zh ? "下载完成后，在 Finder 中打开安装包进行更新。" : "Open the downloaded package in Finder to install the update."
+        zh ? "更新来自 GitHub Releases。下载后在 Finder 中打开安装包。" : "Updates come from GitHub Releases. Open the package in Finder to install."
     }
     static var settingsUpdatesCurrentVersionTitle: String { zh ? "当前版本" : "Current Version" }
-    static var settingsUpdatesLatestVersionTitle: String { zh ? "GitHub 最新稳定版本" : "Latest Stable Version on GitHub" }
+    static var settingsUpdatesLatestVersionTitle: String { zh ? "最新稳定版" : "Latest stable version" }
     static var settingsUpdatesStatusTitle: String { zh ? "更新状态" : "Update Status" }
     static var settingsUpdatesUnknownVersion: String { zh ? "尚未检查" : "Not Checked Yet" }
     static var settingsUpdatesCheckAction: String { zh ? "检查更新" : "Check for updates" }
@@ -168,10 +168,10 @@ enum L {
             : "Checks the Lite stable manifest first, then GitHub Releases if needed."
     }
     static func settingsUpdatesUpToDate(_ version: String) -> String {
-        zh ? "当前版本 \(version) 已与 GitHub 上的最新稳定版本一致。" : "The current version \(version) already matches the latest stable version on GitHub."
+        zh ? "已是最新版本" : "Up to date"
     }
     static func settingsUpdatesAvailable(_ currentVersion: String, _ latestVersion: String) -> String {
-        zh ? "当前版本 \(currentVersion)，GitHub 上可用最新稳定版本 \(latestVersion)。" : "Current version \(currentVersion); the latest stable version on GitHub is \(latestVersion)."
+        zh ? "发现新版本" : "Update available"
     }
     static func settingsUpdatesExecuting(_ version: String) -> String {
         zh ? "正在处理 \(version) 的更新动作。" : "Processing the update action for \(version)."
@@ -195,8 +195,8 @@ enum L {
     static var quotaSortSettingsTitle: String { zh ? "用量排序参数" : "Quota Sort Parameters" }
     static var quotaSortSettingsHint: String {
         zh
-            ? "按用量排序时，优先选择加权剩余额度较多的账号。默认 free=1、plus=10、pro=plus×10（可调 5 到 30）、team=plus×1.5。"
-            : "Quota sorting favors accounts with more weighted quota remaining. Defaults: free=1, plus=10, pro=plus×10 (adjustable from 5 to 30), team=plus×1.5."
+            ? "以 Free 为 1。下方权重仅在按用量排序时生效。"
+            : "Free has weight 1. These weights apply only to quota sorting."
     }
     static var quotaSortPlusWeightTitle: String { zh ? "Plus 相对 Free 权重" : "Plus Weight vs Free" }
     static var quotaSortProRatioTitle: String { zh ? "Pro 相对 Plus 倍数" : "Pro Ratio vs Plus" }
@@ -269,7 +269,7 @@ enum L {
     }
     static var remoteConnectionAccountTitle: String { zh ? "固定登录身份" : "Pinned login" }
     static var remoteConnectionAccountHint: String {
-        zh ? "不固定时，手动模式使用所选官方账号登录，中转站保留现有登录。自动调度下，按账号排序选择请求账号。额度耗尽或达到预留线时，登录随基础账号切换。新增身份需选择并保存才能固定。GPT Reserve 使用所选官方账号。" : "The pool selects request accounts by the configured order. The login changes at exhaustion or the reserve threshold. Manual mode uses the selected OpenAI login. Relays keep the existing login. To pin a new identity, select it and save. Requests follow Limits. GPT Reserve always uses the selected OpenAI account."
+        zh ? "固定后，切换请求账号仍保留登录身份。新增身份需选中并保存。未固定时，登录随基础账号切换。GPT Reserve 始终使用所选官方账号。" : "Pin a login to keep it when requests switch accounts. Select and save new identities to pin them. Otherwise the login follows the base account. GPT Reserve uses the selected OpenAI account."
     }
     static var remoteConnectionAccountDisabled: String { zh ? "不固定 OAuth 身份" : "Do Not Pin OAuth Identity" }
     static var remoteConnectionAccountEmpty: String {

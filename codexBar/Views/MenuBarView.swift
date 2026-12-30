@@ -1071,13 +1071,6 @@ struct MenuBarView: View {
                     .font(MenuSurface.font(size: 9, weight: .medium))
                     .foregroundColor(.green)
                     .lineLimit(1)
-            } else if let remark = group.headerQuotaRemark(now: now) {
-                Text(remark)
-                    .font(MenuSurface.font(size: 9, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundColor(.orange)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1569,10 +1562,20 @@ struct MenuBarView: View {
         store.isOfficialPoolSelected && store.resolvedRoute?.routesOpenAITargetThroughGateway == true
     }
 
+    private func httpHint(_ code: Int) -> String {
+        switch code {
+        case 401, 403: return L.zh ? "请检查账号授权 · HTTP \(code)" : "Check account access · HTTP \(code)"
+        case 429: return L.zh ? "请求受限，请稍后重试 · 429" : "Rate limited · Retry later (429)"
+        case 502: return L.zh ? "502 · 网关响应异常，请稍后重试" : "502 · Gateway error, retry later"
+        case 503: return L.zh ? "503 · 服务暂不可用，请稍后重试" : "503 · Service unavailable"
+        default: return (L.zh ? "请求失败 · HTTP " : "Request failed · HTTP ") + String(code)
+        }
+    }
+
     private func requestFailure(_ site: String, _ account: String) -> String? {
         let key = CodexBarHybridTargetSelection(providerId: site, accountId: account)
         guard let failure = observedFailures[key], failure.expires > Date() else { return nil }
-        return (L.zh ? "请求异常 · HTTP " : "Request failed · HTTP ") + String(failure.status)
+        return httpHint(failure.status)
     }
 
     private func unbind(_ candidate: CodexQuotaResumeObservationStore.CompletedBinding) {
@@ -1594,11 +1597,50 @@ struct MenuBarView: View {
         return [account, title, "…" + binding.threadID.suffix(10)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
+    private var routeNotices: [String] {
+        var notices: [String] = []
+        if let issue = store.routeIssue { notices.append(issue) }
+        if store.routeFileMismatch {
+            notices.append(L.zh ? "请核对登录身份、请求目标和默认模型" : "Check login, target and default model")
+        }
+        if store.legacyPoolActive && remindAfterSwitch && store.pendingDesktopRoute == nil {
+            notices.append(L.zh ? "旧连接仍在使用账号池，请重启 Codex" : "Restart Codex to disconnect the old pool")
+        }
+        if store.resolvedRoute?.routesOpenAITargetThroughGateway == true, let issue = gatewayTraffic.issue {
+            switch issue {
+            case .tls: notices.append(L.zh ? "502 · 安全连接失败，检查网络或代理" : "502 · TLS failed, check proxy")
+            case .network: notices.append(L.zh ? "502 · 上游连接失败，检查网络" : "502 · Check network connection")
+            case .interrupted: notices.append(L.zh ? "响应中断，请核对任务进度" : "Stream interrupted · Check task progress")
+            case .noAccount:
+                notices.append(isAutomatic && availableCount == 0
+                    ? (L.zh ? "503 · 无可用账号，检查额度或授权" : "503 · Check quota or login")
+                    : (L.zh ? "503 · 上次请求无可用账号" : "503 · No account for last request"))
+            case .quota:
+                notices.append(isAutomatic && availableCount == 0
+                    ? (L.zh ? "额度耗尽，请等待重置或换号" : "Quota exhausted · Wait or switch")
+                    : (L.zh ? "上次请求遇到额度限制" : "Last request hit a quota limit"))
+            case .http(let code): notices.append(httpHint(code))
+            }
+        } else if let route = store.resolvedRoute, let failure = requestFailure(route.targetProvider.id, route.targetAccount.id) {
+            notices.append(failure)
+        }
+        if store.pendingDesktopRoute == nil, store.resolvedRoute?.targetProvider.kind == .openAIOAuth,
+           routeCounts.available && routeCounts.other > 0 {
+            notices.append(L.zh ? "近 5 分钟检测到其他线路，请核对旧会话" : "Other endpoints seen in 5 min · Check old sessions")
+        }
+        return notices
+    }
+
     @ViewBuilder
     private var routeSystemStatus: some View {
-        if isAutomatic {
+        let notices = routeNotices
+        let model = gatewayTraffic.lastRequest.flatMap { recent in
+            store.resolvedRoute?.routesOpenAITargetThroughGateway == true &&
+                recent.time >= store.routeChangedAt && recent.model != store.activeModel ? recent.model : nil
+        }
+        if isAutomatic || !notices.isEmpty || model != nil {
             HStack(spacing: 8) {
-                poolRouteSummary
+                routeSummary(notices: notices, model: model)
                 Spacer(minLength: 0)
                 if let releaseFeedback {
                     Text(releaseFeedback)
@@ -1608,7 +1650,7 @@ struct MenuBarView: View {
                             do { try await Task.sleep(for: .seconds(3)) } catch { return }
                             self.releaseFeedback = nil
                         }
-                } else {
+                } else if isAutomatic {
                     let eligible = completedBindings.filter { indicator.bindings.contains($0.binding) }
                     if indicator.bindings.count > 1, !eligible.isEmpty {
                         Menu(L.zh ? "解除绑定" : "Unbind") {
@@ -1629,55 +1671,31 @@ struct MenuBarView: View {
                     }
                 }
             }
-            .frame(minHeight: 20)
-        }
-        if store.routeFileMismatch {
-            Text(L.zh ? "请核对 Codex 的登录身份、请求目标和默认模型，当前配置不匹配或无法读取。"
-                      : "Check the Codex login, target and default model. The configuration differs or cannot be read.")
-                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if let issue = store.routeIssue {
-            Text(issue).font(MenuSurface.font(size: 11)).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-        }
-        if store.pendingDesktopRoute == nil, store.resolvedRoute?.targetProvider.kind == .openAIOAuth,
-           routeCounts.available && routeCounts.other > 0 {
-            Text(L.zh ? "近 5 分钟检测到其他地址的请求，请核对旧会话和独立客户端。"
-                      : "Other endpoints seen in the last 5 min. Check older sessions and other clients.")
-                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if store.legacyPoolActive && remindAfterSwitch && store.pendingDesktopRoute == nil {
-            Text(L.zh ? "自动调度已关闭。旧连接仍保留账号池，请重启 Codex 刷新状态。"
-                      : "Auto routing is off. Old connections retain pool access. Restart Codex to refresh.")
-                .font(MenuSurface.font(size: 10)).foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        if store.resolvedRoute?.routesOpenAITargetThroughGateway == true,
-           let recent = gatewayTraffic.lastRequest, recent.time >= store.routeChangedAt,
-           recent.model != store.activeModel {
-            Text((L.zh ? "网关最近请求 · " : "Latest gateway request · ") + recent.model)
-                .font(MenuSurface.font(size: 10)).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            .frame(height: 21)
         }
     }
 
-    private var poolRouteSummary: some View {
-        let active = store.accounts.filter { poolStatus($0, traffic: officialTraffic($0)).inUse }
-        let names = active.map { accountIdentity($0) }.joined(separator: L.zh ? "、" : ", ")
+    private func routeSummary(notices: [String], model: String?) -> some View {
+        let bound = isAutomatic ? store.accounts.filter { poolStatus($0, traffic: officialTraffic($0)).inUse } : []
+        let names = bound.map { accountIdentity($0) }
+        let prefix = L.zh ? "当前绑定 · " : "Bound · "
+        let detail = names.isEmpty ? "" : prefix + names.joined(separator: L.zh ? "、" : ", ")
+        let modelNote = model.map { (L.zh ? "最近请求 · " : "Last request · ") + $0 }
+        let empty = isAutomatic && !store.accounts.isEmpty && availableCount == 0
         let summary: String
-        if !active.isEmpty {
-            summary = (L.zh ? "当前绑定 · " : "Bound · ") + names
-        } else if !store.accounts.isEmpty && availableCount == 0 {
-            summary = L.zh ? "暂无可用账号" : "No available accounts"
-        } else {
-            summary = L.zh ? "暂无会话绑定" : "No bound sessions"
-        }
+        if let warning = notices.first { summary = warning }
+        else if empty { summary = L.zh ? "暂无可用账号" : "No available accounts" }
+        else if let modelNote { summary = modelNote }
+        else if names.count > 1 { summary = L.zh ? "当前绑定 · \(names.count) 个账号" : "Bound · \(names.count) accounts" }
+        else if !names.isEmpty { summary = detail }
+        else { summary = L.zh ? "暂无会话绑定" : "No bound sessions" }
+        let full = (notices + [modelNote, detail].compactMap { $0 }).filter { !$0.isEmpty }.joined(separator: "\n")
         return Text(summary)
             .font(MenuSurface.font(size: 11, weight: .medium))
-            .foregroundStyle(active.isEmpty ? Color.secondary : Color.green)
-            .fixedSize(horizontal: false, vertical: true)
-            .help(summary)
+            .foregroundStyle(!notices.isEmpty || empty ? Color.orange : names.isEmpty || model != nil ? .secondary : .green)
+            .lineLimit(1).minimumScaleFactor(0.85).truncationMode(.tail)
+            .help(full.isEmpty ? summary : full)
+            .accessibilityLabel(full.isEmpty ? summary : full)
             .accessibilityIdentifier("codexbar.pool.route")
     }
 
@@ -1711,7 +1729,7 @@ struct MenuBarView: View {
         if gatewayTraffic.blocked.contains(id) {
             failure = L.zh ? "请求受限，等待额度恢复" : "Rate limited"
         } else if !isAutomatic, let code = gatewayTraffic.failures[id] {
-            failure = (L.zh ? "请求异常 · HTTP " : "Request failed · HTTP ") + String(code)
+            failure = httpHint(code)
         }
         return .official(account, current: current, reserve: ReserveModelPolicy.isReserve(model), failure: failure)
     }

@@ -108,7 +108,10 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
                     XCTAssertEqual(indicator.boundIDs, ["A"])
                     XCTAssertTrue(service.trafficSnapshot().active.isEmpty)
                 }
-                if marker == "stop-B" { XCTAssertEqual(indicator.boundIDs, ["C"]) }
+                if marker == "stop-B" {
+                    XCTAssertEqual(indicator.boundIDs, ["C"])
+                    XCTAssertNil(service.trafficSnapshot().issue)
+                }
                 if marker == "late-error" {
                     XCTAssertFalse(indicator.boundIDs.contains("A"))
                     XCTAssertTrue(result.body.contains("partial"))
@@ -168,6 +171,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         XCTAssertEqual(truncated.statusCode, 200)
         XCTAssertTrue(truncated.body.contains("partial"))
         XCTAssertFalse(truncated.body.contains("HTTP/1.1"))
+        XCTAssertEqual(service.trafficSnapshot().issue, .interrupted)
         XCTAssertEqual(upstreamServer.requests.count, n + 1)
         let last = try await post("stop-C")
         XCTAssertEqual(last,429)
@@ -176,6 +180,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let compact = try await postToRunningGateway(port: port, path: "/v1/responses/compact",
                                                      stickyKey: "shared", body: #"{"input":[]}"#)
         XCTAssertEqual(compact.statusCode, 429)
+        XCTAssertEqual(service.trafficSnapshot().issue, .quota)
         XCTAssertTrue(compact.body.contains("usage_limit_exceeded"))
     }
 
@@ -1563,6 +1568,7 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         let response = try await postToGateway(service: service, stickyKey: "tls", body: #"{"input":"test"}"#)
         XCTAssertEqual(response.statusCode, 502)
         XCTAssertTrue(response.body.contains("upstream_tls_error"))
+        XCTAssertEqual(service.trafficSnapshot().issue, .tls)
         XCTAssertTrue(service.trafficSnapshot().exhausted.isEmpty)
     }
 

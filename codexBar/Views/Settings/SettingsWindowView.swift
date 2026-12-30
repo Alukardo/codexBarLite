@@ -368,14 +368,10 @@ private struct SettingsAccountsPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(L.zh ? "在额度面板点击「使用」指定账号，或打开「自动调度」使用官方账号池。" : "In Limits, choose Use for a specific account or turn on Auto routing for the OpenAI pool.")
-                .font(.system(size: 11)).foregroundStyle(SettingsPalette.muted)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 12)
             VStack(alignment: .leading, spacing: 6) {
                 Toggle(L.zh ? "切换后提醒重启 Codex" : "Remind me to restart Codex after switching", isOn: $remindAfterSwitch)
                     .accessibilityIdentifier("codexbar.route.reminder")
-                Text(L.zh ? "立即生效。关闭后仍显示重启前的请求目标、已保存的新目标和 HTTP 观测。"
+                Text(L.zh ? "立即生效。关闭提醒后仍可查看新旧请求目标和请求记录。"
                           : "Applies immediately. Both targets and HTTP observations remain visible.")
                     .font(.system(size: 11)).foregroundStyle(SettingsPalette.muted)
                     .fixedSize(horizontal: false, vertical: true)
@@ -388,8 +384,8 @@ private struct SettingsAccountsPage: View {
                 VStack(alignment: .leading, spacing: 5) {
                     Toggle(L.zh ? "额度恢复后继续原线程" : "Continue the original thread when quota returns",
                            isOn: Binding(get: { continuation.enabled }, set: { continuation.configure($0) }))
-                    Text(L.zh ? "立即生效。仅限官方自动调度。开启后，桌面线程因额度耗尽中断且有可用账号时，自动向原线程发送一条继续消息。关闭会取消等待，已入队的消息请在原线程处理。"
-                              : "Applies immediately to the OpenAI pool. Queue one continuation in a quota-interrupted desktop thread when an account is available. Turning off cancels pending checks, not queued messages.")
+                    Text(L.zh ? "立即生效。仅限官方自动调度。额度恢复后自动向中断的原线程发送继续消息，可能消耗额度。关闭会取消等待，已入队消息需在原线程处理。"
+                              : "Applies immediately to the OpenAI pool. Resuming can use quota. Turning off cancels pending checks. Manage queued messages in the original thread.")
                     if continuation.waiting > 0 {
                         Text((L.zh ? "等待核对或恢复的线程数 " : "Threads waiting for verification or recovery ") + String(continuation.waiting))
                     }
@@ -526,11 +522,6 @@ private struct SettingsUsagePage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(L.zh ? "Codex 额度显示与账户排序权重" : "Codex quota display and account sorting weights")
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .foregroundStyle(SettingsPalette.muted)
-                .padding(.bottom, 6)
-
             SettingsUsageDisplayModeSection(
                 usageDisplayMode: Binding(
                     get: { self.coordinator.draft.usageDisplayMode },
@@ -602,11 +593,6 @@ struct SettingsUpdatesPage: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text(L.settingsUpdatesPageHint)
-                .font(.system(size: 11))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-
             VStack(alignment: .leading, spacing: 10) {
                 SettingsUpdatesInfoRow(
                     title: L.settingsUpdatesCurrentVersionTitle,
@@ -651,7 +637,8 @@ struct SettingsUpdatesPage: View {
                 Text(downloadError).font(.system(size: 11)).foregroundStyle(.red)
             }
 
-            Text(L.settingsUpdatesSourceNote)
+            Text(L.settingsUpdatesPageHint)
+                .help(L.settingsUpdatesSourceNote)
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -950,9 +937,6 @@ private struct SettingsUsageDisplayModeSection: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(L.usageDisplayModeTitle)
-                .font(.system(size: 12, weight: .medium))
-
             Picker(L.usageDisplayModeTitle, selection: self.$usageDisplayMode) {
                 ForEach(CodexBarUsageDisplayMode.allCases) { mode in
                     Text(mode.title).tag(mode)
@@ -982,6 +966,7 @@ private struct SettingsQuotaSortSection: View {
                 .font(.system(size: 12, weight: .medium))
 
             Text(L.quotaSortSettingsHint)
+                .help(L.zh ? "默认权重：Free 1，Plus 10，Pro 为 Plus 的 10 倍（可调 5–30 倍），Team 为 Plus 的 1.5 倍。" : "Defaults: Free 1, Plus 10, Pro 10× Plus (5–30×), Team 1.5× Plus.")
                 .font(.system(size: 10))
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

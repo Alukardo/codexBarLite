@@ -33,7 +33,6 @@ struct SettingsGeneralPage: View {
             SettingsPreferenceSection(L.zh ? "应用更新" : "App updates") {
                 Toggle(L.zh ? "自动检查更新" : "Check for updates automatically", isOn: self.preferences.binding(\.automaticUpdateChecks))
                 Toggle(L.zh ? "自动下载更新" : "Download updates automatically", isOn: self.preferences.binding(\.automaticallyDownloadUpdates))
-                SettingsPreferenceNote(L.zh ? "从 Codexbar 自己的 GitHub Releases 获取更新。后台下载完成后由你确认安装。" : "Updates come from Codexbar's GitHub Releases. Confirm installation after the background download completes.")
                 SettingsUpdatesPage(updateCoordinator: self.updateCoordinator)
             }
             SettingsPreferenceSection(L.zh ? "关于 Codexbar" : "About Codexbar") {
@@ -95,8 +94,8 @@ struct SettingsPanelPage: View {
                        isOn: self.preferences.binding(\.showResetCreditExpiryBanner))
                     .accessibilityIdentifier("codexbar.settings.reset-credit-expiry-reminder")
                 SettingsPreferenceNote(L.zh
-                    ? "关闭后不再显示额度页的到期提醒；重置卡列表和使用功能保留。可在这里重新开启提醒。"
-                    : "Hide the expiry reminder on the Limits page while keeping reset credits available. Turn it back on here at any time.")
+                    ? "关闭提醒后，仍可查看和使用重置卡。"
+                    : "You can still view and use reset credits with reminders off.")
             }
         }
         .font(.system(size: 12))

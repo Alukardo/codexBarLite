@@ -180,8 +180,10 @@ struct AccountRowView: View {
 
                 if self.compactManagement {
                     AccountUpdateLabel(isCurrent: false, updatedAt: self.account.lastChecked, now: self.now)
+                        .monospacedDigit()
+                        .frame(minWidth: 40, alignment: .trailing)
                 }
-                self.planBadge
+                self.planBadge.frame(minWidth: 42, alignment: .trailing)
 
                 traffic.useButton(automatic: automatic, saved: rowState.isNextUseTarget) {
                     onActivate(OpenAIAccountPresentation.primaryManualActivationTrigger)

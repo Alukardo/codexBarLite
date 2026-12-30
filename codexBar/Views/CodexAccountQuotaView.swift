@@ -125,11 +125,12 @@ struct CodexAccountQuotaView: View {
             Text(window.display.label)
                 .font(MenuSurface.font(size: 9.5, weight: .semibold, design: .monospaced))
                 .foregroundColor(.secondary)
-                .frame(width: 96, alignment: .leading)
+                .frame(width: 76, alignment: .leading)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
 
             Text(Self.compactResetDescription(window.resetAt, now: self.now))
+                .minimumScaleFactor(0.85)
                 .font(MenuSurface.font(size: 9, design: .monospaced))
                 .foregroundColor(.secondary)
                 .lineLimit(1)
@@ -146,7 +147,7 @@ struct CodexAccountQuotaView: View {
                             .frame(width: max(0, geo.size.width * min(percent, 100) / 100))
                     }
                 }
-                .frame(width: 58, height: 4)
+                .frame(width: 76, height: 5)
                 .accessibilityHidden(true)
 
                 Text("\(Int(percent))%")
