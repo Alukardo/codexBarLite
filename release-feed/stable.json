@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.8",
-    "publishedAt": "2026-12-30T01:25:24Z",
-    "summary": "精简菜单与设置，保留组标题和额度栏倒计时，区分网络与额度异常，修复流式断开时的响应错误",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.8",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.8",
+    "version": "1.0.9",
+    "publishedAt": "2026-12-31T06:23:33Z",
+    "summary": "修复并发误解绑和换号重试，支持压缩请求识别、WebSocket 跨轮换号与预留保护下的会话恢复",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.9",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.9",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.8/codexBarLite-1.0.8-macOS-arm64.dmg",
-        "sha256": "e343b6585032245147e12d214a031cb883380df50219916103ceeb41d3aeeb55"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.9/codexBarLite-1.0.9-macOS-arm64.dmg",
+        "sha256": "1a2fc2bcfc2d92c0b5cc21154805c3be2be248e6445191cdb01d2611540244eb"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.8/codexBarLite-1.0.8-macOS-arm64.zip",
-        "sha256": "cfd26124ac719ce41bd06d06f86697819b0655a08693dc098e965a47246f0882"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.9/codexBarLite-1.0.9-macOS-arm64.zip",
+        "sha256": "da2b1a88cea5c4ef9e32225387bb544205050b363dabcba592393a3150adba39"
       }
     ]
   }
