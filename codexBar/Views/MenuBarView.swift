@@ -1711,8 +1711,10 @@ struct MenuBarView: View {
         let id = account.accountId
         let prefs = store.config.openAI
         let reason: String?
-        if account.quotaExhausted || gatewayTraffic.exhausted.contains(id) {
+        if account.quotaExhausted {
             reason = L.zh ? "额度已耗尽" : "Quota exhausted"
+        } else if gatewayTraffic.exhausted.contains(id) {
+            reason = L.zh ? "上次请求提示额度不足，请刷新用量" : "Last request hit a quota limit. Refresh usage."
         } else if case .warning(let message) = traffic {
             reason = message
         } else if account.isReservedForPool(enabled: prefs.reserveActiveAccountQuota,
@@ -1735,7 +1737,7 @@ struct MenuBarView: View {
             ?? provider?.defaultModel ?? store.config.global.defaultModel
         var failure = requestFailure(provider?.id ?? "", id)
         if gatewayTraffic.blocked.contains(id) {
-            failure = L.zh ? "请求受限，等待额度恢复" : "Rate limited"
+            failure = L.zh ? "请求暂时受限，请稍后重试" : "Rate limited. Retry later."
         } else if !isAutomatic, let code = gatewayTraffic.failures[id] {
             failure = httpHint(code)
         }

@@ -802,8 +802,10 @@ private struct StickyBinding {
 }
 
 private struct RuntimeBlockedAccount {
-    let exhausted: Bool
-    let retryAt: Date
+    var quotaUntil = Date.distantPast
+    var quotaReportedAt = Date.distantPast
+    var limitedUntil = Date.distantPast
+    var retryAt: Date { max(quotaUntil, limitedUntil) }
 }
 
 private struct OpenAIAccountProtocolSignal {
@@ -1093,7 +1095,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let active = Set(self.trafficCounts.keys).union(self.pendingSockets.values.map(\.account))
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
-            let exhausted = blocked.filter { self.runtimeBlockedAccounts[$0]?.exhausted == true }
+            let exhausted = blocked.filter { (self.runtimeBlockedAccounts[$0]?.quotaUntil ?? .distantPast) > now }
             let issue = self.lastIssue.flatMap { now.timeIntervalSince($0.1) < 300 ? $0.0 : nil }
             return GatewayTraffic(issue: issue, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
@@ -1222,7 +1224,25 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 self.lastRoutedAccountID = nil
             }
             self.pruneStickyBindingsLocked()
-            self.pruneRuntimeBlockedAccountsLocked()
+            let now = Date()
+            var recovered = false
+            for account in accounts {
+                // lastChecked 是成功用量请求的开始时间。忽略迟到的旧快照及缺少窗口的默认零值。
+                guard var block = self.runtimeBlockedAccounts[account.accountId],
+                      block.quotaUntil > now, let checked = account.lastChecked,
+                      checked > block.quotaReportedAt, checked <= now,
+                      account.primaryLimitWindowSeconds != nil || account.primaryResetAt != nil,
+                      !account.quotaExhausted else { continue }
+                block.quotaUntil = .distantPast
+                self.runtimeBlockedAccounts[account.accountId] = block
+                recovered = true
+            }
+            self.pruneRuntimeBlockedAccountsLocked(now: now)
+            if recovered {
+                DispatchQueue.main.async {
+                    NotificationCenter.default.post(name: .gatewayActivityChanged, object: self)
+                }
+            }
         }
         self.pruneExplicitProxySessions(keeping: proxiesInUse)
     }
@@ -1584,7 +1604,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             guard canCommitRouteLocked(accountID, key: stickyKey, receivedAt: receivedAt) else { return }
             // A sticky thread can fail over to the same account another thread just used.
             if let base = self.accounts.first(where: { $0.isActive }),
-               self.runtimeBlockedAccounts[base.accountId]?.exhausted == true {
+               (self.runtimeBlockedAccounts[base.accountId]?.quotaUntil ?? .distantPast) > Date() {
                 routeChanged = true
             }
             if self.lastRoutedAccountID != accountID {
@@ -1667,12 +1687,14 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             if self.recentFailures[account.accountId]?.0 == 429 {
                 self.recentFailures.removeValue(forKey: account.accountId)
             }
-            let previous = self.runtimeBlockedAccounts[account.accountId]
-            let stillExhausted = previous?.exhausted == true && (previous?.retryAt ?? .distantPast) > Date()
-            self.runtimeBlockedAccounts[account.accountId] = RuntimeBlockedAccount(
-                exhausted: exhausted || stillExhausted,
-                retryAt: max(previous?.retryAt ?? retryAt, retryAt)
-            )
+            var block = self.runtimeBlockedAccounts[account.accountId] ?? RuntimeBlockedAccount()
+            if exhausted {
+                block.quotaReportedAt = Date()
+                block.quotaUntil = max(block.quotaUntil, retryAt)
+            } else {
+                block.limitedUntil = max(block.limitedUntil, retryAt)
+            }
+            self.runtimeBlockedAccounts[account.accountId] = block
             if self.lastRoutedAccountID == account.accountId {
                 self.lastRoutedAccountID = nil
             }

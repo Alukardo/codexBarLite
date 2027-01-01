@@ -154,6 +154,43 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
     }
     #endif
 
+    func testFreshQuotaRestoresRoutingWithoutClearingIndependentRateLimit() async throws {
+        let service = makeService()
+        var account = primaryQuotaReserveAccount("plus", used: 0)
+        account.lastChecked = Date().addingTimeInterval(-60)
+        func publish() {
+            service.updateState(accounts: [account], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway)
+        }
+        let quota = #"{"type":"error","code":"usage_limit_exceeded","retry_after":3600}"#
+        publish()
+        XCTAssertTrue(service.noteInBandAccountSignalForTesting(quota, accountID: "plus", stickyKey: nil))
+        publish()
+        XCTAssertTrue(service.trafficSnapshot().exhausted.contains("plus"))
+        account.secondaryUsedPercent = 100
+        account.lastChecked = Date()
+        publish()
+        XCTAssertTrue(service.trafficSnapshot().exhausted.contains("plus"))
+        account.secondaryUsedPercent = 0
+        account.lastChecked = Date()
+        publish()
+        XCTAssertTrue(service.trafficSnapshot().blocked.isEmpty)
+        XCTAssertTrue(service.stickyBindingsSnapshot().isEmpty)
+        MockURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        let result = try await postToGateway(service: service, stickyKey: "restored", body: #"{"input":"next"}"#)
+        XCTAssertEqual(result.statusCode, 200)
+        XCTAssertEqual(service.stickyBindingsSnapshot().first?.accountID, "plus")
+        XCTAssertTrue(service.noteInBandAccountSignalForTesting(quota, accountID: "plus", stickyKey: "restored"))
+        XCTAssertTrue(service.noteInBandAccountSignalForTesting(
+            #"{"type":"error","code":"rate_limit_exceeded","retry_after":60}"#, accountID: "plus", stickyKey: nil))
+        account.lastChecked = Date()
+        publish()
+        XCTAssertTrue(service.trafficSnapshot().exhausted.isEmpty)
+        XCTAssertTrue(service.trafficSnapshot().blocked.contains("plus"))
+        XCTAssertLessThan(try XCTUnwrap(service.runtimeBlockedUntilForTesting(accountID: "plus")).timeIntervalSinceNow, 65)
+    }
+
     func testEstablishedSocketRejectsBlockedAndExhaustedAccount() throws {
         let service = makeService()
         var a = primaryQuotaReserveAccount("a",used: 10)
