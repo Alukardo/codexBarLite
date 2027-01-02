@@ -247,6 +247,12 @@ struct AccountRowView: View {
         }
     }
 
+    static func refreshUsageButton(isRefreshing: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Label(L.refreshUsage, systemImage: "arrow.clockwise") }
+            .disabled(isRefreshing)
+            .accessibilityIdentifier("codexbar.account.refresh")
+    }
+
     private var moreActionsMenu: some View {
         Menu {
             if let onCopyEmail {
@@ -275,10 +281,7 @@ struct AccountRowView: View {
             }
 
             if account.tokenExpired == false && account.isBanned == false {
-                Button(action: onRefresh) {
-                    Label(L.refreshUsage, systemImage: "arrow.clockwise")
-                }
-                .disabled(self.isRefreshing)
+                Self.refreshUsageButton(isRefreshing: isRefreshing, action: onRefresh)
             }
             Divider()
             Button(L.reauth, action: onReauth)

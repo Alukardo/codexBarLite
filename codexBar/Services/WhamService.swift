@@ -25,6 +25,23 @@ class WhamService {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             throw WhamError.parseError
         }
+        return try validatedUsage(json)
+    }
+
+    // 缺失的用量不能覆盖上一次快照，更不能据此恢复调度资格。
+    func validatedUsage(_ json: [String: Any]) throws -> WhamUsageResult {
+        guard let limits = json["rate_limit"] as? [String: Any] else { throw WhamError.parseError }
+        var found = false
+        for key in ["primary_window", "secondary_window"] {
+            guard let raw = limits[key], !(raw is NSNull) else { continue }
+            guard let window = raw as? [String: Any],
+                  let number = window["used_percent"] as? NSNumber,
+                  CFGetTypeID(number) != CFBooleanGetTypeID(),
+                  number.doubleValue.isFinite, number.doubleValue >= 0,
+                  parseRateLimitWindow(window) != nil else { throw WhamError.parseError }
+            found = true
+        }
+        guard found else { throw WhamError.parseError }
         return parseUsage(json)
     }
 
@@ -508,7 +525,7 @@ class WhamService {
         if let seconds = window["limit_window_seconds"] as? Int {
             limitWindowSeconds = seconds
         } else if let seconds = window["limit_window_seconds"] as? Double {
-            limitWindowSeconds = Int(seconds)
+            limitWindowSeconds = Int(exactly: seconds)
         } else {
             limitWindowSeconds = nil
         }

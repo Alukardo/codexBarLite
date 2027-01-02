@@ -5,6 +5,65 @@ import os
 import XCTest
 
 final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
+    func testPoolCycleAcrossTurnsAndConcurrentTools() async throws {
+        let gateway = makeService()
+        var accounts = ["a","b","c"].map { primaryQuotaReserveAccount($0, used: 10, active: $0 == "a") }
+        func publish() {
+            gateway.updateState(accounts: accounts, quotaSortSettings: .init(), accountUsageMode: .aggregateGateway,
+                                loginPolicy: .init(manualOrder: ["a","b","c"]))
+        }
+        MockURLProtocol.handler = { request in
+            let id = request.value(forHTTPHeaderField: "chatgpt-account-id") ?? ""
+            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(id.utf8))
+        }
+        func check(_ id: String, _ turn: String, key: String = "main", tool: Bool = false) async throws {
+            let result = try await postToGateway(service: gateway, stickyKey: key,
+                body: tool ? #"{"input":[{"type":"function_call_output","call_id":"x","output":"ok"}]}"# : #"{"input":"start"}"#, turnID: turn)
+            XCTAssertEqual(result.statusCode, 200)
+            XCTAssertEqual(result.body, "remote-" + id)
+        }
+        publish()
+        try await check("a", "1")
+        accounts[0].primaryUsedPercent = 100
+        publish()
+        try await check("b", "1", tool: true)
+        accounts[1].secondaryUsedPercent = 100
+        publish()
+        try await check("c", "1", tool: true)
+        accounts[0].primaryUsedPercent = 0
+        accounts[0].lastChecked = Date()
+        publish()
+        try await check("c", "1", tool: true)
+        try await check("a", "2")
+        XCTAssertTrue(gateway.noteInBandAccountSignalForTesting(
+            #"{"type":"error","code":"rate_limit_exceeded","retry_after":0.5}"#, accountID: "a", stickyKey: "main"))
+        XCTAssertFalse(gateway.trafficSnapshot().exhausted.contains("a"))
+        try await check("c", "3", key: "other")
+        try await Task.sleep(for: .milliseconds(550))
+        XCTAssertFalse(gateway.trafficSnapshot().blocked.contains("a"))
+        try await check("a", "4")
+        for i in 0..<32 {
+            let body = #"{"input":[{"type":"function_call_output","call_id":"call-\#(i)","output":"ok"}]}"#
+            async let first = postToGateway(service: gateway, stickyKey: "main", body: body, turnID: "4")
+            async let second = postToGateway(service: gateway, stickyKey: "other", body: body, turnID: "3")
+            let (a, c) = try await (first, second)
+            XCTAssertEqual([a.statusCode, c.statusCode], [200, 200])
+            XCTAssertEqual([a.body, c.body], ["remote-a", "remote-c"])
+        }
+        XCTAssertEqual(gateway.stickyBindingsSnapshot().count, 2)
+        for error in [URLError.Code.notConnectedToInternet, .cannotConnectToHost, .secureConnectionFailed] {
+            MockURLProtocol.handler = { _ in throw URLError(error) }
+            let failed = try await postToGateway(service: gateway, stickyKey: "transport", body: "{}")
+            XCTAssertEqual(failed.statusCode, 502)
+            XCTAssertTrue(gateway.trafficSnapshot().blocked.isEmpty)
+            MockURLProtocol.handler = { request in
+                let id = request.value(forHTTPHeaderField: "chatgpt-account-id") ?? ""
+                return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data(id.utf8))
+            }
+            try await check("a", "retry", key: "transport")
+        }
+    }
+
     func testQuotaWaitNormalizesThreadWithoutTreatingWindowAsThread() async throws {
         let service = makeService()
         let held = primaryQuotaReserveAccount("held")

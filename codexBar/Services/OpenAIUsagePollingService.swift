@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -48,6 +49,8 @@ final class OpenAIUsagePollingService {
     private let refreshAction: (TokenAccount, TokenStore) async -> Void
     private let refreshAllAction: (TokenStore) async -> Void
 
+    private var wakeSubscription: AnyCancellable?
+    private var polling = false
     private var loopTask: Task<Void, Never>?
     private var lastAllAccountsRefreshAt: Date?
 
@@ -80,6 +83,14 @@ final class OpenAIUsagePollingService {
     func start() {
         guard self.loopTask == nil else { return }
 
+        wakeSubscription = NSWorkspace.shared.notificationCenter.publisher(for: NSWorkspace.didWakeNotification)
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] _ in
+                Task { @MainActor in
+                    guard let self, self.loopTask != nil else { return }
+                    await self.refreshIfNeeded(force: false)
+                }
+            }
         let interval = max(self.refreshInterval, 1)
         self.loopTask = Task {
             await self.refreshIfNeeded(force: false)
@@ -97,6 +108,7 @@ final class OpenAIUsagePollingService {
     }
 
     func stop() {
+        wakeSubscription = nil
         self.loopTask?.cancel()
         self.loopTask = nil
     }
@@ -110,6 +122,9 @@ final class OpenAIUsagePollingService {
     }
 
     private func refreshIfNeeded(force: Bool) async {
+        guard !polling else { return }
+        polling = true
+        defer { polling = false }
         _ = try? self.store.reconcileAuthJSONIfNeeded()
         let now = self.now()
         if OpenAIUsagePollingPolicy.shouldRefreshAllAccounts(

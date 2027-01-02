@@ -6,6 +6,90 @@ import XCTest
 /// Renders an unshown test window with an isolated empty account store; never captures the desktop.
 @MainActor
 final class SettingsOffscreenLayoutTests: CodexBarTestCase {
+    func testRefreshControlAndWakeRestoreQuota() async throws {
+        var config = OpenAIAccountGatewayRuntimeConfiguration.live
+        config.port = UInt16(47600 + ProcessInfo.processInfo.processIdentifier % 1000)
+        config.upstreamResponsesURL = URL(string:"https://example.invalid/responses")!
+        let gateway = OpenAIAccountGatewayService(urlSession: makeMockSession(), runtimeConfiguration: config)
+        defer { gateway.stop() }
+        let store = TokenStore(openAIAccountGatewayService: gateway, codexRunningProcessIDs: { [123] }, loadServiceTierCatalog: { nil })
+        var account = try makeOAuthAccount(accountID: "A", email: "test@example.invalid")
+        account.primaryUsedPercent = 100
+        account.primaryLimitWindowSeconds = 18000
+        account.secondaryUsedPercent = 20
+        account.secondaryLimitWindowSeconds = 604800
+        account.lastChecked = Date().addingTimeInterval(-300)
+        store.addOrUpdate(account)
+        try store.activate(XCTUnwrap(store.oauthAccount(accountID: "A")))
+        try store.setOfficialPoolEnabled(true)
+        let indicator = GatewayTrafficIndicator()
+        indicator.start(store)
+        defer { indicator.stop() }
+        let signal = #"{"type":"error","code":"usage_limit_exceeded","retry_after":3600}"#
+        XCTAssertTrue(gateway.noteInBandAccountSignalForTesting(signal, accountID: "A", stickyKey: nil))
+        XCTAssertThrowsError(try WhamService.shared.validatedUsage([:]))
+        XCTAssertThrowsError(try WhamService.shared.validatedUsage(["rate_limit":["primary_window":["limit_window_seconds":18000]]]))
+        func refresh() async {
+            let outcome = await WhamService.shared.refreshOne(account: store.accounts[0], store: store, usageFetcher: { _ in
+                try WhamService.shared.validatedUsage(["plan_type":"plus","rate_limit":[
+                    "primary_window":["used_percent":0,"limit_window_seconds":18000],
+                    "secondary_window":["used_percent":0,"limit_window_seconds":604800]]])
+            }, orgNameFetcher: { _ in nil }, profileFetcher: { _ in nil }, oauthRefresh: { _ in .skipped })
+            XCTAssertEqual(outcome, .updated)
+            store.load()
+        }
+        var clicks = 0
+        let button = AccountRowView.refreshUsageButton(isRefreshing: false) {
+            clicks += 1
+            Task { await refresh() }
+        }
+        let host = NSHostingView(rootView: button.frame(width: 180, height: 50))
+        let window = NSWindow(contentRect: NSRect(x:0,y:0,width:180,height:50),styleMask:[.borderless],backing:.buffered,defer:false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        defer { window.contentView = nil; window.close() }
+        host.layoutSubtreeIfNeeded()
+        XCTAssertTrue(pressControl("codexbar.account.refresh",host:host,window:window,fallbackPointFromTop:NSPoint(x:90,y:25)))
+        try await Task.sleep(for: .milliseconds(200))
+        XCTAssertEqual(clicks, 1)
+        XCTAssertEqual(store.accounts.first?.primaryUsedPercent, 0)
+        XCTAssertTrue(indicator.traffic.blocked.isEmpty)
+        XCTAssertTrue(indicator.boundIDs.isEmpty)
+        var clock = Date()
+        var batches = 0
+        let poller = OpenAIUsagePollingService(store: store, refreshInterval: 1, now: { clock }, refreshAction: { _,_ in }, refreshAllAction: { _ in
+            batches += 1
+            if batches > 1 { await refresh() }
+        })
+        poller.start()
+        defer { poller.stop() }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(batches, 1)
+        store.addOrUpdate(account)
+        XCTAssertTrue(gateway.noteInBandAccountSignalForTesting(signal, accountID: "A", stickyKey: nil))
+        clock.addTimeInterval(18001)
+        for _ in 0..<2 {
+            NSWorkspace.shared.notificationCenter.post(name: NSWorkspace.didWakeNotification, object: nil)
+        }
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertEqual(batches, 2)
+        XCTAssertTrue(indicator.traffic.blocked.isEmpty)
+        XCTAssertEqual(store.accounts.first?.primaryUsedPercent, 0)
+        // 不发送唤醒通知，模拟下一个窗口到期后由定时轮询自行恢复。
+        store.addOrUpdate(account)
+        XCTAssertTrue(gateway.noteInBandAccountSignalForTesting(signal, accountID: "A", stickyKey: nil))
+        clock.addTimeInterval(18001)
+        for _ in 0..<40 where gateway.trafficSnapshot().blocked.contains("A") {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(batches, 3)
+        XCTAssertTrue(gateway.trafficSnapshot().blocked.isEmpty)
+        poller.stop()
+        let reopened = TokenStore(openAIAccountGatewayService: gateway, codexRunningProcessIDs: { [123] }, loadServiceTierCatalog: { nil })
+        reopened.load()
+        XCTAssertEqual(reopened.accounts.first?.primaryUsedPercent, 0)
+    }
+
     func testSettingsCatalogRendersOffscreenWithoutHorizontalOverflow() throws {
         guard Bundle.main.bundleIdentifier != "lzhl.codexAppBar" else {
             throw XCTSkip("Offscreen fixture must run in the isolated test runner, not the installed app.")
