@@ -34,6 +34,7 @@ protocol OpenAIAccountGatewayControlling: AnyObject {
     )
     func currentRoutedAccountID() -> String?
     func trafficSnapshot() -> GatewayTraffic
+    func recheckConnectionIssue() async
     func stickyBindingsSnapshot() -> [OpenAIAggregateStickyBindingSnapshot]
     @discardableResult func clearStickyBinding(threadID: String) -> Bool
     func clearStickyBinding(ifUnchanged binding: OpenAIAggregateStickyBindingSnapshot) -> Bool
@@ -48,6 +49,7 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
         case tls, network, interrupted, noAccount, quota, http(Int)
     }
     var issue: Issue?
+    var issueTime: Date?
     var lastRequest: Request?
     var active: Set<String> = []
     var blocked: Set<String> = []
@@ -68,6 +70,7 @@ extension OpenAIAccountGatewayControlling {
         return clearStickyBinding(threadID: binding.threadID)
     }
     func trafficSnapshot() -> GatewayTraffic { GatewayTraffic() }
+    func recheckConnectionIssue() async {}
     func setLegacyRoute(_ route: LegacyThreadRoute?) {}
     var isRouteListenerReady: Bool { false }
 }
@@ -1072,15 +1075,63 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
     }
 
     // 仅供状态行显示，不参与选路。成功后清除，不保存请求内容。
-    private var lastIssue: (GatewayTraffic.Issue, Date)?
+    private struct Alert {
+        let issue: GatewayTraffic.Issue
+        let time: Date
+        let accountID: String?
+        let route: OpenAIAccountGatewayResponsesRoute
 
-    private func showIssue(_ issue: GatewayTraffic.Issue?) {
+        var connectionFailure: Bool { issue == .network || issue == .tls }
+        func visible(at now: Date) -> Bool { now.timeIntervalSince(time) < (connectionFailure ? 60 : 300) }
+    }
+
+    private var lastIssue: Alert?
+    private var latestResult: ContinuousClock.Instant?
+    private var checkingConnection = false
+
+    private func showIssue(_ issue: GatewayTraffic.Issue?, receivedAt: ContinuousClock.Instant,
+                           accountID: String? = nil, route: OpenAIAccountGatewayResponsesRoute = .responses,
+                           headersOnly: Bool = false) {
         let changed = stateQueue.sync {
-            let previous = lastIssue?.0
-            lastIssue = issue.map { ($0, Date()) }
-            return previous != issue
+            if let latestResult, receivedAt < latestResult { return false }
+            latestResult = receivedAt
+            if headersOnly && lastIssue?.connectionFailure != true { return false }
+            let previous = lastIssue
+            lastIssue = issue.map { Alert(issue: $0, time: Date(), accountID: accountID, route: route) }
+            return previous != nil || issue != nil
         }
         if changed { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
+    }
+
+    // 只验证发生故障的线路。GET 不提交模型输入，401/405 也说明 TLS、HTTP 已连通。
+    func recheckConnectionIssue() async {
+        guard let alert = stateQueue.sync(execute: { () -> Alert? in
+            guard !checkingConnection, let alert = lastIssue, alert.connectionFailure,
+                  alert.visible(at: Date()), accounts.contains(where: { $0.accountId == alert.accountID }) else { return nil }
+            checkingConnection = true
+            return alert
+        }) else { return }
+        defer { stateQueue.sync { checkingConnection = false } }
+        guard let id = alert.accountID, let account = account(withID: id) else { return }
+        let config = upstreamSession(for: account, route: alert.route).configuration
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.httpAdditionalHeaders = nil
+        config.urlCache = nil
+        config.timeoutIntervalForResource = 5
+        let session = URLSession(configuration: config, delegate: NoRouteRedirect(), delegateQueue: nil)
+        defer { session.invalidateAndCancel() }
+        let url = alert.route.upstreamURL(using: runtimeConfiguration)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 4)
+        guard let (_, response) = try? await session.bytes(for: request),
+              let http = response as? HTTPURLResponse, http.url == url,
+              (200...299).contains(http.statusCode) || [401, 405].contains(http.statusCode) else { return }
+        let cleared = stateQueue.sync {
+            guard lastIssue?.time == alert.time else { return false }
+            lastIssue = nil
+            return true
+        }
+        if cleared { NotificationCenter.default.post(name: .gatewayActivityChanged, object: self) }
     }
 
     private func trackStatus(_ id: String, _ status: Int) {
@@ -1096,8 +1147,8 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let blocked = Set(self.runtimeBlockedAccounts.filter { $0.value.retryAt > now }.keys)
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
             let exhausted = blocked.filter { (self.runtimeBlockedAccounts[$0]?.quotaUntil ?? .distantPast) > now }
-            let issue = self.lastIssue.flatMap { now.timeIntervalSince($0.1) < 300 ? $0.0 : nil }
-            return GatewayTraffic(issue: issue, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
+            let alert = lastIssue.flatMap { $0.visible(at: now) ? $0 : nil }
+            return GatewayTraffic(issue: alert?.issue, issueTime: alert?.time, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
     }
 
@@ -1782,14 +1833,16 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         }
     }
 
-    private func gatewayFailureBody(_ failure: OpenAIAccountGatewayUpstreamFailure?) -> String {
+    private func gatewayFailureBody(_ failure: OpenAIAccountGatewayUpstreamFailure?, accountID: String,
+                                    request: ParsedGatewayRequest, route: OpenAIAccountGatewayResponsesRoute) -> String {
         let error = failure?.underlyingError as NSError?
         if error?.domain == NSURLErrorDomain, error?.code == URLError.secureConnectionFailed.rawValue {
-            showIssue(.tls)
+            showIssue(.tls, receivedAt: request.receivedAt, accountID: accountID, route: route)
             return #"{"error":{"code":"upstream_tls_error","message":"codexbar could not establish a secure connection to the upstream service."}}"#
         }
         if error?.code != URLError.cancelled.rawValue {
-            showIssue(error?.domain == NSURLErrorDomain && failure?.failureClass == .transport ? .network : .http(502))
+            showIssue(error?.domain == NSURLErrorDomain && failure?.failureClass == .transport ? .network : .http(502),
+                      receivedAt: request.receivedAt, accountID: accountID, route: route)
         }
         return #"{"error":{"message":"codexbar gateway failed to reach OpenAI upstream"}}"#
     }
@@ -1803,7 +1856,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         guard !usable.isEmpty, usable.allSatisfy({
             $0.quotaExhausted || blocked.contains($0.accountId) || pool.reservesOrdinaryQuota(for: $0)
         }) else { return nil }
-        showIssue(.quota)
+        showIssue(.quota, receivedAt: request.receivedAt)
         if route == .responses {
             noteQuotaInterruption(.init(exhausted: true, message: nil, retryAt: nil), threadID: threadKey(request.headers))
         }
@@ -1824,18 +1877,18 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     self.sendJSONResponse(on: connection, statusCode: 429, body: body)
                     return
                 }
-                self.showIssue(.noAccount)
+                self.showIssue(.noAccount, receivedAt: request.receivedAt)
                 self.sendJSONResponse(
                     on: connection,
                     statusCode: 503,
                     body: #"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#
                 )
             },
-            onSyntheticGatewayFailure: { failure in
+            onSyntheticGatewayFailure: { failure, id in
                 self.sendJSONResponse(
                     on: connection,
                     statusCode: 502,
-                    body: self.gatewayFailureBody(failure)
+                    body: self.gatewayFailureBody(failure, accountID: id, request: request, route: route)
                 )
             }
         ) { response, bytes, account, stickyKey, allowInBandFailover, sent in
@@ -1854,7 +1907,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                 throw early
             } catch {
                 // 已尝试向下游写入，禁止追加第二份 HTTP 响应、重新绑定或重放。
-                self.showIssue(.interrupted)
+                self.showIssue(.interrupted, receivedAt: request.receivedAt)
                 self.reportPOSTFailureDiagnostic(route: route, failure: self.resolvedPOSTFailure(from: error))
                 connection.cancel()
                 return .completed((), bindSticky: false)
@@ -1862,10 +1915,10 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             switch disposition {
             case .streamed(let bindSticky):
                 if bindSticky {
-                    self.showIssue(response.statusCode < 400 ? nil : .http(response.statusCode))
+                    self.showIssue(response.statusCode < 400 ? nil : .http(response.statusCode), receivedAt: request.receivedAt)
                 } else {
                     let exhausted = self.trafficSnapshot().exhausted.contains(account.accountId)
-                    self.showIssue(exhausted ? .quota : (self.snapshot().runtimeBlockedUntilByAccountID[account.accountId] != nil ? .http(429) : .interrupted))
+                    self.showIssue(exhausted ? .quota : (self.snapshot().runtimeBlockedUntilByAccountID[account.accountId] != nil ? .http(429) : .interrupted), receivedAt: request.receivedAt)
                 }
                 return .completed((), bindSticky: bindSticky)
             case .accountSignal:
@@ -2360,7 +2413,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
         _ request: ParsedGatewayRequest,
         route: OpenAIAccountGatewayResponsesRoute,
         onNoCandidates: () -> Success,
-        onSyntheticGatewayFailure: (OpenAIAccountGatewayUpstreamFailure?) -> Success,
+        onSyntheticGatewayFailure: (OpenAIAccountGatewayUpstreamFailure?, String) -> Success,
         consumeResult: (
             _ response: HTTPURLResponse,
             _ bytes: URLSession.AsyncBytes,
@@ -2398,6 +2451,9 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     ? completeHistoryRequest(request, account: account.accountId) : request
                 let wire = original.headers["content-encoding"] != nil && sent.body == request.body ? original : sent
                 let result = try await self.proxyPOSTResponses(wire, account: account, route: route)
+                if (200...299).contains(result.response.statusCode) {
+                    self.showIssue(nil, receivedAt: request.receivedAt, headersOnly: true)
+                }
                 self.trackStatus(account.accountId, result.response.statusCode)
                 let responseFailure = self.failureForHTTPStatus(result.response.statusCode)
                 if let failure = responseFailure {
@@ -2478,7 +2534,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                         usedStickyContextRecovery = true
                         continue
                     }
-                    return onSyntheticGatewayFailure(failure)
+                    return onSyntheticGatewayFailure(failure, account.accountId)
                 }
             } catch {
                 let failure = self.resolvedPOSTFailure(from: error)
@@ -2510,7 +2566,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
                     usedStickyContextRecovery = true
                     continue
                 }
-                return onSyntheticGatewayFailure(failure)
+                return onSyntheticGatewayFailure(failure, account.accountId)
             }
         }
 
@@ -3795,11 +3851,11 @@ extension OpenAIAccountGatewayService {
                     body: Data(#"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#.utf8)
                 )
             },
-            onSyntheticGatewayFailure: { failure in
+            onSyntheticGatewayFailure: { failure, id in
                 OpenAIAccountGatewayTestResponse(
                     statusCode: 502,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(self.gatewayFailureBody(failure).utf8)
+                    body: Data(self.gatewayFailureBody(failure, accountID: id, request: request, route: route).utf8)
                 )
             }
         ) { _, _, _, _, _, _ in
@@ -3831,11 +3887,11 @@ extension OpenAIAccountGatewayService {
                     body: Data(#"{"error":{"message":"aggregate gateway unavailable: no routable OpenAI account"}}"#.utf8)
                 )
             },
-            onSyntheticGatewayFailure: { failure in
+            onSyntheticGatewayFailure: { failure, id in
                 OpenAIAccountGatewayTestResponse(
                     statusCode: 502,
                     headers: ["Content-Type": "application/json"],
-                    body: Data(self.gatewayFailureBody(failure).utf8)
+                    body: Data(self.gatewayFailureBody(failure, accountID: id, request: request, route: route).utf8)
                 )
             }
         ) { response, bytes, account, stickyKey, allowInBandFailover, _ in

@@ -673,6 +673,7 @@ struct MenuBarView: View {
 
     private var refreshToolbarButton: some View {
         Button {
+            Task { await store.recheckGatewayConnection() }
             Task { await self.refresh(origin: .manual, announceResult: true) }
         } label: {
             if self.isRefreshing {
@@ -1606,7 +1607,25 @@ struct MenuBarView: View {
         return [account, title, "…" + binding.threadID.suffix(10)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    private var routeNotices: [String] {
+    static func timedNotice(_ message: String, at time: Date?, now: Date, chinese: Bool = L.zh) -> String {
+        guard let time else { return message }
+        let seconds = max(0, Int(now.timeIntervalSince(time)))
+        let minutes = seconds / 60
+        let rest = seconds % 60
+        let age: String
+        if seconds < 5 {
+            age = chinese ? "刚刚" : "Just now"
+        } else if minutes == 0 {
+            age = chinese ? "\(seconds) 秒前" : "\(seconds)s ago"
+        } else if rest == 0 {
+            age = chinese ? "\(minutes) 分钟前" : "\(minutes)m ago"
+        } else {
+            age = chinese ? "\(minutes) 分 \(rest) 秒前" : "\(minutes)m \(rest)s ago"
+        }
+        return message + " · " + age
+    }
+
+    private func routeNotices(at date: Date) -> [String] {
         var notices: [String] = []
         if let issue = store.routeIssue { notices.append(issue) }
         if store.routeFileMismatch {
@@ -1616,20 +1635,22 @@ struct MenuBarView: View {
             notices.append(L.zh ? "旧连接仍在使用账号池，请重启 Codex" : "Restart Codex to disconnect the old pool")
         }
         if store.resolvedRoute?.routesOpenAITargetThroughGateway == true, let issue = gatewayTraffic.issue {
+            let message: String
             switch issue {
-            case .tls: notices.append(L.zh ? "502 · 安全连接失败，检查网络或代理" : "502 · TLS failed, check proxy")
-            case .network: notices.append(L.zh ? "502 · 上游连接失败，检查网络" : "502 · Check network connection")
-            case .interrupted: notices.append(L.zh ? "响应中断，请核对任务进度" : "Stream interrupted · Check task progress")
+            case .tls: message = L.zh ? "上次安全连接失败 · 502" : "Last TLS failure · 502"
+            case .network: message = L.zh ? "上次连接失败 · 502" : "Last connection failed · 502"
+            case .interrupted: message = L.zh ? "响应中断，请核对任务进度" : "Stream interrupted · Check task progress"
             case .noAccount:
-                notices.append(isAutomatic && availableCount == 0
+                message = isAutomatic && availableCount == 0
                     ? (L.zh ? "503 · 无可用账号，检查额度或授权" : "503 · Check quota or login")
-                    : (L.zh ? "503 · 上次请求无可用账号" : "503 · No account for last request"))
+                    : (L.zh ? "503 · 上次请求无可用账号" : "503 · No account for last request")
             case .quota:
-                notices.append(isAutomatic && availableCount == 0
+                message = isAutomatic && availableCount == 0
                     ? (L.zh ? "额度耗尽，请等待重置或换号" : "Quota exhausted · Wait or switch")
-                    : (L.zh ? "上次请求遇到额度限制" : "Last request hit a quota limit"))
-            case .http(let code): notices.append(httpHint(code))
+                    : (L.zh ? "上次请求遇到额度限制" : "Last request hit a quota limit")
+            case .http(let code): message = httpHint(code)
             }
+            notices.append(Self.timedNotice(message, at: gatewayTraffic.issueTime, now: date))
         } else if let route = store.resolvedRoute, let failure = requestFailure(route.targetProvider.id, route.targetAccount.id) {
             notices.append(failure)
         }
@@ -1642,7 +1663,17 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var routeSystemStatus: some View {
-        let notices = routeNotices
+        if isPanelVisible, let time = gatewayTraffic.issueTime {
+            TimelineView(.periodic(from: time, by: 5)) { context in
+                routeStatusRow(notices: routeNotices(at: context.date))
+            }
+        } else {
+            routeStatusRow(notices: routeNotices(at: Date()))
+        }
+    }
+
+    @ViewBuilder
+    private func routeStatusRow(notices: [String]) -> some View {
         let model = gatewayTraffic.lastRequest.flatMap { recent in
             store.resolvedRoute?.routesOpenAITargetThroughGateway == true &&
                 recent.time >= store.routeChangedAt && recent.model != store.activeModel ? recent.model : nil
@@ -2071,6 +2102,7 @@ struct MenuBarView: View {
     private func handleMenuPresentationOpened() {
         store.refreshDesktopRoute()
         indicator.start(store)
+        Task { await store.recheckGatewayConnection() }
         isPanelVisible = true
         countdownTimerConnection?.cancel()
         countdownTimerConnection = countdownTimer.connect()

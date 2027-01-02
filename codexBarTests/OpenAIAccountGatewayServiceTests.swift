@@ -1807,6 +1807,49 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         self.assertNormalizedBody(observed.4[2], expectedText: "again", expectedServiceTier: "priority")
     }
 
+    @MainActor
+    func testConnectionNoticeRecheckAndLateFailure() async throws {
+        let service = makeService()
+        service.updateState(accounts: [routingTestAccount("a")], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway)
+        let earlier = ParsedGatewayRequest(method: "POST", path: "/v1/responses", headers: [:], body: Data("{}".utf8))
+        MockURLProtocol.handler = { _ in throw URLError(.networkConnectionLost) }
+        _ = try await postToGateway(service: service, stickyKey: "lost", body: "{}")
+        let alert = service.trafficSnapshot()
+        XCTAssertEqual(alert.issue, .network)
+        XCTAssertNotNil(alert.issueTime)
+        let time = try XCTUnwrap(alert.issueTime)
+        for (elapsed, expected) in [(-1, "刚刚"), (0, "刚刚"), (5, "5 秒前"), (15, "15 秒前"),
+                                    (60, "1 分钟前"), (65, "1 分 5 秒前")] {
+            XCTAssertEqual(MenuBarView.timedNotice("上次连接失败 · 502", at: time,
+                now: time.addingTimeInterval(Double(elapsed)), chinese: true), "上次连接失败 · 502 · " + expected)
+        }
+        await service.recheckConnectionIssue()
+        XCTAssertEqual(service.trafficSnapshot().issueTime, alert.issueTime)
+        MockURLProtocol.handler = { request in
+            XCTAssertEqual(request.httpMethod, "GET")
+            XCTAssertNil(request.httpBody)
+            XCTAssertNil(request.value(forHTTPHeaderField: "Authorization"))
+            XCTAssertNil(request.value(forHTTPHeaderField: "chatgpt-account-id"))
+            return (HTTPURLResponse(url: request.url!, statusCode: 405, httpVersion: nil, headerFields: nil)!, Data())
+        }
+        await service.recheckConnectionIssue()
+        XCTAssertNil(service.trafficSnapshot().issue)
+        XCTAssertNil(service.trafficSnapshot().issueTime)
+        MockURLProtocol.handler = { _ in XCTFail("没有告警时不应探测"); throw URLError(.cancelled) }
+        await service.recheckConnectionIssue()
+        MockURLProtocol.handler = { _ in throw URLError(.secureConnectionFailed) }
+        _ = try await postToGateway(service: service, stickyKey: "tls", body: "{}")
+        XCTAssertEqual(service.trafficSnapshot().issue, .tls)
+        MockURLProtocol.handler = { request in
+            (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, Data("{}".utf8))
+        }
+        _ = try await postToGateway(service: service, stickyKey: "ok", body: "{}")
+        XCTAssertNil(service.trafficSnapshot().issue)
+        MockURLProtocol.handler = { _ in throw URLError(.timedOut) }
+        _ = try await service.postResponsesProbeForTesting(request: earlier)
+        XCTAssertNil(service.trafficSnapshot().issue)
+    }
+
     func testTLSFailureIsDistinctFromExhaustion() async throws {
         let service = makeService()
         service.updateState(accounts: [routingTestAccount("a")], quotaSortSettings: .init(), accountUsageMode: .aggregateGateway)

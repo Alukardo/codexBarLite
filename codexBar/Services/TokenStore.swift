@@ -586,6 +586,11 @@ final class TokenStore: ObservableObject {
 
     var gatewayTraffic: GatewayTraffic { openAIAccountGatewayService.trafficSnapshot() }
 
+    func recheckGatewayConnection() async {
+        guard resolvedRoute?.routesOpenAITargetThroughGateway == true else { return }
+        await openAIAccountGatewayService.recheckConnectionIssue()
+    }
+
     var poolBindings: [OpenAIAggregateStickyBindingSnapshot] {
         guard isOfficialPoolSelected, resolvedRoute?.routesOpenAITargetThroughGateway == true else { return [] }
         return openAIAccountGatewayService.stickyBindingsSnapshot()
