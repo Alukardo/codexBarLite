@@ -2,24 +2,24 @@
   "schemaVersion": 1,
   "channel": "stable",
   "release": {
-    "version": "1.0.10",
-    "publishedAt": "2027-01-02T04:46:14Z",
-    "summary": "修复额度恢复后仍显示红点且无法参与调度的问题，橙点标记临时限流，优化唤醒刷新和用量校验",
-    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.10",
-    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.10",
+    "version": "1.0.11",
+    "publishedAt": "2027-01-02T14:20:12Z",
+    "summary": "打开面板或刷新时复核连接告警，连接恢复后自动清除，避免迟到的错误覆盖新状态",
+    "releaseNotesURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.11",
+    "downloadPageURL": "https://github.com/Alukardo/codexBarLite/releases/tag/v1.0.11",
     "deliveryMode": "guidedDownload",
     "artifacts": [
       {
         "architecture": "arm64",
         "format": "dmg",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.10/codexBarLite-1.0.10-macOS-arm64.dmg",
-        "sha256": "dacc53ecdfd09640adcc7844a9e04278005bdb5ca854c966de3fe512b2216cbf"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.11/codexBarLite-1.0.11-macOS-arm64.dmg",
+        "sha256": "304c6125e08705a68ae91b64869efa50873110d9d2177e21eaafbfe039dad6ed"
       },
       {
         "architecture": "arm64",
         "format": "zip",
-        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.10/codexBarLite-1.0.10-macOS-arm64.zip",
-        "sha256": "7da2e705db319f58a34569d0f637c6959d2eed37f86bb80cf79e4966dc41b839"
+        "downloadURL": "https://github.com/Alukardo/codexBarLite/releases/download/v1.0.11/codexBarLite-1.0.11-macOS-arm64.zip",
+        "sha256": "9f3a21221c70ef2742fcba3827c255edef00067a212791f6ddf2f1150300fd49"
       }
     ]
   }
