@@ -1816,15 +1816,8 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         _ = try await postToGateway(service: service, stickyKey: "lost", body: "{}")
         let alert = service.trafficSnapshot()
         XCTAssertEqual(alert.issue, .network)
-        XCTAssertNotNil(alert.issueTime)
-        let time = try XCTUnwrap(alert.issueTime)
-        for (elapsed, expected) in [(-1, "刚刚"), (0, "刚刚"), (5, "5 秒前"), (15, "15 秒前"),
-                                    (60, "1 分钟前"), (65, "1 分 5 秒前")] {
-            XCTAssertEqual(MenuBarView.timedNotice("上次连接失败 · 502", at: time,
-                now: time.addingTimeInterval(Double(elapsed)), chinese: true), "上次连接失败 · 502 · " + expected)
-        }
         await service.recheckConnectionIssue()
-        XCTAssertEqual(service.trafficSnapshot().issueTime, alert.issueTime)
+        XCTAssertEqual(service.trafficSnapshot().issue, .network)
         MockURLProtocol.handler = { request in
             XCTAssertEqual(request.httpMethod, "GET")
             XCTAssertNil(request.httpBody)
@@ -1834,7 +1827,6 @@ final class OpenAIAccountGatewayServiceTests: CodexBarTestCase {
         }
         await service.recheckConnectionIssue()
         XCTAssertNil(service.trafficSnapshot().issue)
-        XCTAssertNil(service.trafficSnapshot().issueTime)
         MockURLProtocol.handler = { _ in XCTFail("没有告警时不应探测"); throw URLError(.cancelled) }
         await service.recheckConnectionIssue()
         MockURLProtocol.handler = { _ in throw URLError(.secureConnectionFailed) }

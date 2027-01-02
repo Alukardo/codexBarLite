@@ -49,7 +49,6 @@ nonisolated struct GatewayTraffic: Equatable, Sendable {
         case tls, network, interrupted, noAccount, quota, http(Int)
     }
     var issue: Issue?
-    var issueTime: Date?
     var lastRequest: Request?
     var active: Set<String> = []
     var blocked: Set<String> = []
@@ -1148,7 +1147,7 @@ final class OpenAIAccountGatewayService: OpenAIAccountGatewayControlling {
             let failures = self.recentFailures.filter { now.timeIntervalSince($0.value.1) < 300 }.mapValues { $0.0 }
             let exhausted = blocked.filter { (self.runtimeBlockedAccounts[$0]?.quotaUntil ?? .distantPast) > now }
             let alert = lastIssue.flatMap { $0.visible(at: now) ? $0 : nil }
-            return GatewayTraffic(issue: alert?.issue, issueTime: alert?.time, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
+            return GatewayTraffic(issue: alert?.issue, lastRequest: self.lastRequest, active: active, blocked: blocked, exhausted: exhausted, failures: failures)
         }
     }
 

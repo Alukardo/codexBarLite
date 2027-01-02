@@ -1607,25 +1607,7 @@ struct MenuBarView: View {
         return [account, title, "…" + binding.threadID.suffix(10)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
-    static func timedNotice(_ message: String, at time: Date?, now: Date, chinese: Bool = L.zh) -> String {
-        guard let time else { return message }
-        let seconds = max(0, Int(now.timeIntervalSince(time)))
-        let minutes = seconds / 60
-        let rest = seconds % 60
-        let age: String
-        if seconds < 5 {
-            age = chinese ? "刚刚" : "Just now"
-        } else if minutes == 0 {
-            age = chinese ? "\(seconds) 秒前" : "\(seconds)s ago"
-        } else if rest == 0 {
-            age = chinese ? "\(minutes) 分钟前" : "\(minutes)m ago"
-        } else {
-            age = chinese ? "\(minutes) 分 \(rest) 秒前" : "\(minutes)m \(rest)s ago"
-        }
-        return message + " · " + age
-    }
-
-    private func routeNotices(at date: Date) -> [String] {
+    private var routeNotices: [String] {
         var notices: [String] = []
         if let issue = store.routeIssue { notices.append(issue) }
         if store.routeFileMismatch {
@@ -1650,7 +1632,7 @@ struct MenuBarView: View {
                     : (L.zh ? "上次请求遇到额度限制" : "Last request hit a quota limit")
             case .http(let code): message = httpHint(code)
             }
-            notices.append(Self.timedNotice(message, at: gatewayTraffic.issueTime, now: date))
+            notices.append(message)
         } else if let route = store.resolvedRoute, let failure = requestFailure(route.targetProvider.id, route.targetAccount.id) {
             notices.append(failure)
         }
@@ -1663,17 +1645,7 @@ struct MenuBarView: View {
 
     @ViewBuilder
     private var routeSystemStatus: some View {
-        if isPanelVisible, let time = gatewayTraffic.issueTime {
-            TimelineView(.periodic(from: time, by: 5)) { context in
-                routeStatusRow(notices: routeNotices(at: context.date))
-            }
-        } else {
-            routeStatusRow(notices: routeNotices(at: Date()))
-        }
-    }
-
-    @ViewBuilder
-    private func routeStatusRow(notices: [String]) -> some View {
+        let notices = routeNotices
         let model = gatewayTraffic.lastRequest.flatMap { recent in
             store.resolvedRoute?.routesOpenAITargetThroughGateway == true &&
                 recent.time >= store.routeChangedAt && recent.model != store.activeModel ? recent.model : nil
