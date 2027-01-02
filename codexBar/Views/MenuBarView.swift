@@ -248,6 +248,7 @@ struct MenuBarView: View {
     private var availableCount: Int {
         store.accounts.filter {
             let traffic = officialTraffic($0)
+            if traffic == .rateLimited { return false }
             if case .warning = traffic { return false }
             if isAutomatic && poolStatus($0, traffic: traffic).unavailableReason != nil { return false }
             return true
@@ -1721,6 +1722,8 @@ struct MenuBarView: View {
                                             reservedIDs: prefs.reservedPoolAccountIDs,
                                             percent: prefs.reserveActiveAccountQuotaPercent) {
             reason = L.zh ? "已达到额度预留线" : "Quota reserve reached"
+        } else if traffic == .rateLimited {
+            return PoolAccountStatus(inUse: false, unavailableReason: traffic.hint, rateLimited: true)
         } else {
             reason = nil
         }
@@ -1736,12 +1739,14 @@ struct MenuBarView: View {
         let model = provider?.accounts.first(where: { $0.id == id })?.selectedModelID
             ?? provider?.defaultModel ?? store.config.global.defaultModel
         var failure = requestFailure(provider?.id ?? "", id)
-        if gatewayTraffic.blocked.contains(id) {
-            failure = L.zh ? "请求暂时受限，请稍后重试" : "Rate limited. Retry later."
+        let exhausted = gatewayTraffic.exhausted.contains(id)
+        if exhausted {
+            failure = L.zh ? "上次请求提示额度不足，请刷新用量" : "Last request hit a quota limit. Refresh usage."
         } else if !isAutomatic, let code = gatewayTraffic.failures[id] {
             failure = httpHint(code)
         }
-        return .official(account, current: current, reserve: ReserveModelPolicy.isReserve(model), failure: failure)
+        return .official(account, current: current, reserve: ReserveModelPolicy.isReserve(model),
+                         failure: failure, rateLimited: !exhausted && gatewayTraffic.blocked.contains(id))
     }
 
     private func relayTraffic(_ site: CodexBarProvider, _ account: CodexBarProviderAccount) -> AccountTraffic {

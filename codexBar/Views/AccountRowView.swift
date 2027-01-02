@@ -1,12 +1,13 @@
 import SwiftUI
 
 enum AccountTraffic: Equatable {
-    case current, idle, warning(String)
+    case current, idle, rateLimited, warning(String)
 
     var hint: String {
         switch self {
         case .current: return L.zh ? "已选为请求目标" : "Selected target"
         case .idle: return L.zh ? "可用，未选中" : "Available, not selected"
+        case .rateLimited: return L.zh ? "请求暂时受限，请稍后重试" : "Rate limited. Retry later."
         case .warning(let reason): return reason
         }
     }
@@ -14,6 +15,7 @@ enum AccountTraffic: Equatable {
         switch self {
         case .current: return .green
         case .idle: return .secondary
+        case .rateLimited: return .orange
         case .warning: return .red
         }
     }
@@ -28,6 +30,7 @@ enum AccountTraffic: Equatable {
     }
 
     func allowsSelection(saved: Bool) -> Bool {
+        if self == .rateLimited { return true }
         if case .warning = self { return true }
         return !saved
     }
@@ -55,12 +58,13 @@ enum AccountTraffic: Equatable {
             .help(reason)
     }
 
-    static func official(_ account: TokenAccount, current: Bool, reserve: Bool, failure: String?) -> Self {
+    static func official(_ account: TokenAccount, current: Bool, reserve: Bool, failure: String?, rateLimited: Bool = false) -> Self {
         if account.isBanned { return .warning(L.zh ? "账号已停用" : "Account suspended") }
         if account.tokenExpired { return .warning(L.zh ? "请在更多菜单中重新授权" : "Reauthorize in More") }
         if reserve ? !ReserveModelPolicy.isAvailable(account: account) : account.quotaExhausted {
             return .warning(L.zh ? "额度不足" : "Quota exhausted")
         }
+        if rateLimited { return .rateLimited }
         if let failure { return .warning(failure) }
         return current ? .current : .idle
     }
@@ -114,7 +118,12 @@ struct PoolAccountStatus {
     let inUse: Bool
     let unavailableReason: String?
 
-    var color: Color { inUse ? .green : unavailableReason == nil ? .secondary : .red }
+    var rateLimited = false
+
+    var color: Color {
+        if rateLimited { return .orange }
+        return inUse ? .green : unavailableReason == nil ? .secondary : .red
+    }
 
     var hint: String {
         if inUse { return L.zh ? "有会话绑定此账号" : "A session is bound to this account" }

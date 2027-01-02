@@ -40,8 +40,10 @@ final class SettingsOffscreenLayoutTests: CodexBarTestCase {
     }
 
     func testAutomaticButtons84() throws {
+        XCTAssertEqual(PoolAccountStatus(inUse: false, unavailableReason: AccountTraffic.rateLimited.hint, rateLimited: true).color, .orange)
+        XCTAssertEqual(PoolAccountStatus(inUse: false, unavailableReason: "quota").color, .red)
         var taps: [Int] = []
-        let states: [AccountTraffic] = [.current, .idle, .warning("HTTP 429")]
+        let states: [AccountTraffic] = [.current, .idle, .rateLimited]
         let root = VStack(spacing: 0) {
             ForEach(states.indices, id: \.self) { index in
                 states[index].useButton(automatic:true) { taps.append(index) }.frame(width: 100, height: 40)
@@ -61,7 +63,7 @@ final class SettingsOffscreenLayoutTests: CodexBarTestCase {
 
     func testThreeTrafficButtons83() throws {
         var taps: [Int] = []
-        let states: [AccountTraffic] = [.current, .idle, .warning("HTTP 429")]
+        let states: [AccountTraffic] = [.current, .idle, .rateLimited]
         let root = VStack(spacing: 0) {
             ForEach(states.indices, id: \.self) { index in
                 states[index].useButton { taps.append(index) }.frame(width: 100, height: 40)
